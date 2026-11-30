@@ -1,19 +1,15 @@
-"""نقطة تشغيل خدمة البحث بالصورة."""
+﻿"""نقطة تشغيل خدمة البحث بالصورة."""
 
 from flask import Flask, jsonify
 
 
-def create_app() -> Flask:
+def create_app( ) -> Flask:
     """إنشاء تطبيق Flask الخاص بخدمة البحث بالصورة."""
     app = Flask(__name__)
 
     @app.get("/api/v1/image-search/health")
     def health_check():
-        """
-        فحص مؤقت للخدمة.
-
-        سيصبح الفحص حقيقيًا بعد إضافة Qdrant ونموذج Embeddings.
-        """
+        """فحص مؤقت حتى تجهيز Qdrant ونموذج Embeddings."""
         return jsonify(
             {
                 "healthy": False,
