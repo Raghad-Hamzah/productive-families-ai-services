@@ -1,21 +1,14 @@
 ﻿"""نقطة تشغيل خدمة البحث بالصورة."""
 
-from flask import Flask, jsonify
+from flask import Flask
+
+from routes.image_search import image_search_bp
 
 
-def create_app( ) -> Flask:
+def create_app() -> Flask:
     """إنشاء تطبيق Flask الخاص بخدمة البحث بالصورة."""
     app = Flask(__name__)
-
-    @app.get("/api/v1/image-search/health")
-    def health_check():
-        """فحص مؤقت حتى تجهيز Qdrant ونموذج Embeddings."""
-        return jsonify(
-            {
-                "healthy": False,
-                "reason": "service dependencies are not configured yet",
-            }
-        ), 503
+    app.register_blueprint(image_search_bp)
 
     return app
 
