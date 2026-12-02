@@ -1,10 +1,18 @@
-﻿"""إعدادات خدمة المنسق الذكي."""
+"""إعدادات خدمة المنسق الذكي."""
 
 import os
 
+from dotenv import load_dotenv
+
+load_dotenv()
 
 COORDINATOR_TIMEOUT = int(
     os.getenv("COORDINATOR_TIMEOUT", "60")
+)
+
+LLM_PROVIDER = os.getenv(
+    "LLM_PROVIDER",
+    "gemini",
 )
 
 LLM_MODEL_NAME = os.getenv(
@@ -12,10 +20,10 @@ LLM_MODEL_NAME = os.getenv(
     "pending-model",
 )
 
-LLM_BASE_URL = os.getenv(
-    "LLM_BASE_URL",
-    "http://host.docker.internal:11434",
- )
+GOOGLE_API_KEY = os.getenv(
+    "GOOGLE_API_KEY",
+    "",
+)
 
 FLASK_HOST = os.getenv(
     "FLASK_HOST",

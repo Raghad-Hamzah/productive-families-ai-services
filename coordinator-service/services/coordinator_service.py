@@ -1,23 +1,24 @@
-﻿"""منطق المنسق الذكي مع وضع احتياطي آمن."""
+"""منطق المنسق الذكي مع وضع احتياطي آمن."""
 
 from __future__ import annotations
 
+from prompts.occasions import (
+    COMMON_OCCASIONS,
+    OCCASION_CLARIFICATION_MESSAGE,
+)
 from schemas.coordinator import (
     CoordinatorRequest,
     CoordinatorResponse,
     ExtractedEntities,
 )
-from prompts.occasions import (
-    COMMON_OCCASIONS,
-    OCCASION_CLARIFICATION_MESSAGE,
-)
+from services.gemini_service import get_gemini_service
 
 
 class CoordinatorService:
-    """منسق آمن لا يخترع منتجات أو أسعارًا."""
+    """منسق يستخدم Gemini مع fallback آمن."""
 
     def respond(self, request: CoordinatorRequest) -> CoordinatorResponse:
-        """تحليل الرسالة وإرجاع رد آمن دون LLM حاليًا."""
+        """تحليل الرسالة مع العودة إلى fallback عند فشل Gemini."""
         if not request.subscription_active:
             return CoordinatorResponse(
                 reply="لا يمكن بدء محادثة جديدة؛ يلزم وجود اشتراك فعال.",
@@ -28,6 +29,28 @@ class CoordinatorService:
             )
 
         message = request.message.strip()
+
+        try:
+            result = get_gemini_service().respond(message)
+
+            return CoordinatorResponse(
+                reply=result.reply,
+                needs_clarification=result.needs_clarification,
+                clarification_question=result.clarification_question,
+                entities=result.entities,
+                products=[],
+                source="llm",
+            )
+        except Exception:
+            return self._fallback_response(message)
+
+    def check_llm(self) -> str:
+        """التحقق من إنشاء عميل Gemini."""
+        service = get_gemini_service()
+        return service.model.model
+
+    def _fallback_response(self, message: str) -> CoordinatorResponse:
+        """رد احتياطي لا يخترع بيانات."""
         occasion = next(
             (item for item in COMMON_OCCASIONS if item in message),
             None,

@@ -1,4 +1,4 @@
-﻿"""مسارات خدمة المنسق الذكي."""
+"""مسارات خدمة المنسق الذكي."""
 
 from __future__ import annotations
 
@@ -15,16 +15,18 @@ coordinator_bp = Blueprint("coordinator", __name__)
 
 @coordinator_bp.get("/api/v1/coordinator/health")
 def health_check():
-    """فحص جاهزية LLM والمنسق."""
-    llm_ready = LLM_MODEL_NAME != "pending-model"
+    """فحص جاهزية Gemini والمنسق."""
+    service = get_coordinator_service()
 
-    if not llm_ready:
+    try:
+        service_name = service.check_llm()
+    except Exception as exc:
         return jsonify(
             {
                 "healthy": False,
                 "llm_ready": False,
                 "agent_ready": True,
-                "reason": "LLM model is not configured",
+                "reason": str(exc),
             }
         ), 503
 
@@ -33,7 +35,8 @@ def health_check():
             "healthy": True,
             "llm_ready": True,
             "agent_ready": True,
-            "model": LLM_MODEL_NAME,
+            "provider": "gemini",
+            "model": service_name,
         }
     ), 200
 
