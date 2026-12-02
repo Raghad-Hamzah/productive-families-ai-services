@@ -1,21 +1,14 @@
 ﻿"""نقطة تشغيل خدمة التحليلات والتوصيات."""
 
-from flask import Flask, jsonify
+from flask import Flask
+
+from routes.analytics import analytics_bp
 
 
 def create_app() -> Flask:
     """إنشاء تطبيق Flask الخاص بخدمة التحليلات."""
     app = Flask(__name__)
-
-    @app.get("/api/v1/analytics/health")
-    def health_check():
-        """فحص مؤقت حتى تجهيز محرك التلخيص."""
-        return jsonify(
-            {
-                "healthy": False,
-                "reason": "analytics dependencies are not configured yet",
-            }
-        ), 503
+    app.register_blueprint(analytics_bp)
 
     return app
 
