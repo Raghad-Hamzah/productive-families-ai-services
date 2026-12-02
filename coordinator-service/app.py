@@ -1,21 +1,14 @@
 ﻿"""نقطة تشغيل خدمة المنسق الذكي."""
 
-from flask import Flask, jsonify
+from flask import Flask
+
+from routes.coordinator import coordinator_bp
 
 
 def create_app() -> Flask:
-    """إنشاء تطبيق Flask الخاص بخدمة المنسق الذكي."""
+    """إنشاء تطبيق Flask الخاص بالمنسق."""
     app = Flask(__name__)
-
-    @app.get("/api/v1/coordinator/health")
-    def health_check():
-        """فحص مؤقت حتى تجهيز محرك LLM وAgent."""
-        return jsonify(
-            {
-                "healthy": False,
-                "reason": "coordinator dependencies are not configured yet",
-            }
-        ), 503
+    app.register_blueprint(coordinator_bp)
 
     return app
 
