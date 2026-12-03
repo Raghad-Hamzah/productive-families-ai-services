@@ -32,8 +32,11 @@ AI Services
 ~~~text
 Image Search Service  → EfficientNet-B0 + Qdrant
 Analytics Service     → Deterministic Rule-Based Logic
-Coordinator Service   → Gemini API + LangChain + LangGraph + Pydantic
+Coordinator Service   → Gemini API + LangChain + Pydantic
 ~~~
+> ملاحظة: تمت إضافة LangGraph كاعتمادية تمهيدًا لإدارة الحالة والجلسات متعددة الخطوات في الإصدار v0.5، لكنه غير مستخدم فعليًا في الإصدار الحالي.
+
+
 
 قواعد التكامل الرئيسية:
 
@@ -206,10 +209,10 @@ top_k
 
 ### 2.9 اختبارات Pytest
 
-تم إنشاء وتشغيل خمسة اختبارات:
+تم إنشاء وتشغيل سبعة اختبارات:
 
 ~~~text
-5 passed
+7 passed
 ~~~
 
 وتغطي الاختبارات:
@@ -374,7 +377,7 @@ based_on_metrics:
 - Gemini API
 - نموذج Gemini المتاح فعليًا لحساب API
 - `langchain-google-genai`
-- LangGraph
+- LangGraph كاعتمادية مضافة، وسيتم تفعيله لاحقًا لإدارة الحالة والجلسات في الإصدار v0.5
 - Pydantic
 - Docker
 - Pytest
@@ -759,7 +762,7 @@ docker start productive-families-qdrant
 
 ~~~text
 Coordinator: 5 passed
-Image Search: 5 passed
+Image Search: 7 passed
 Analytics: 5 passed
 ~~~
 
@@ -778,7 +781,7 @@ Coordinator:
 5 passed
 
 Image Search:
-5 passed
+7 passed
 
 Analytics:
 5 passed
@@ -845,11 +848,12 @@ integration/dec-3 → main
 feat: دمج تكامل خدمات الذكاء الاصطناعي
 ~~~
 
-حالة Pull Request وقت إعداد هذه الوثيقة:
+حالة Pull Request:
 
 ~~~text
-Open
+Merged عبر Pull Request رقم 3
 ~~~
+
 
 ويجب تحديث الحالة بعد التأكد من إتمام الدمج في `main`.
 
@@ -859,7 +863,7 @@ Open
 
 الأعمال المتبقية أو المقترحة بعد مرحلة التكامل الحالية:
 
-- التأكد من إتمام دمج Pull Request في `main`.
+- تم دمج Pull Request رقم 3 في فرع `main`.
 - إضافة GitHub Actions لتشغيل اختبارات Pytest تلقائيًا.
 - إضافة اختبارات تكامل حقيقية مع Django Backend.
 - إضافة اختبارات مشتركة لتدفق البيانات بين React وDjango وAI Gateway.
@@ -944,9 +948,9 @@ Docker Compose: يشغّل الخدمات معًا
 
 ~~~text
 Coordinator: 5 passed
-Image Search: 5 passed
+Image Search: 7 passed
 Analytics: 5 passed
-Total: 15 passed
+Total: 17 passed
 ~~~
 
 نتائج التكامل:
@@ -978,7 +982,9 @@ Analytics:
 Deterministic Rules + Pydantic
 
 Coordinator:
-Gemini API + langchain-google-genai + LangGraph + Pydantic + Safe Fallback
+Gemini API + langchain-google-genai + Pydantic + Safe Fallback
+
+LangGraph مضاف كاعتمادية فقط، وتفعيله مؤجل إلى الإصدار v0.5 لإدارة الحالة والجلسات.
 
 Infrastructure:
 Flask + Docker + Docker Compose

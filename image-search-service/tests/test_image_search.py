@@ -5,14 +5,25 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from app import create_app
 from routes import image_search as image_search_module
 
 
+def make_test_image() -> bytes:
+    """Create a small valid PNG image for tests."""
+
+    image = Image.new("RGB", (10, 10), color="red")
+    image_bytes = BytesIO()
+    image.save(image_bytes, format="PNG")
+    return image_bytes.getvalue()
+
+
 @pytest.fixture()
 def client():
     """Create a Flask test client."""
+
     app = create_app()
     app.config.update(TESTING=True)
 
@@ -23,6 +34,7 @@ def client():
 @pytest.fixture()
 def mocked_services(monkeypatch):
     """Replace Embedding and Qdrant services with test doubles."""
+
     embedding = Mock()
     embedding.dimension = 1280
     embedding.embed.return_value = [0.1, 0.2, 0.3]
@@ -58,6 +70,7 @@ def mocked_services(monkeypatch):
 
 def test_health_returns_healthy(client, mocked_services):
     """Health endpoint must report healthy dependencies."""
+
     response = client.get("/api/v1/image-search/health")
 
     assert response.status_code == 200
@@ -72,6 +85,7 @@ def test_health_returns_healthy(client, mocked_services):
 
 def test_upload_rejects_missing_image(client):
     """Upload must reject requests without an image."""
+
     response = client.post(
         "/api/v1/image-search/upload",
         data={
@@ -86,6 +100,7 @@ def test_upload_rejects_missing_image(client):
 
 def test_upload_rejects_invalid_ids(client, mocked_services):
     """Upload must reject non-positive IDs."""
+
     response = client.post(
         "/api/v1/image-search/upload",
         data={
@@ -100,14 +115,33 @@ def test_upload_rejects_invalid_ids(client, mocked_services):
     assert response.get_json()["code"] == "invalid_ids"
 
 
-def test_upload_indexes_image(client, mocked_services):
-    """Upload must embed the image and upsert it into Qdrant."""
-    embedding, qdrant = mocked_services
+def test_upload_rejects_invalid_image(client, mocked_services):
+    """Upload must reject corrupted or non-image files."""
 
     response = client.post(
         "/api/v1/image-search/upload",
         data={
-            "image": (BytesIO(b"fake-image"), "test.png"),
+            "image": (BytesIO(b"not-an-image"), "test.png"),
+            "product_image_id": "1001",
+            "product_id": "2001",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_image"
+
+
+def test_upload_indexes_image(client, mocked_services):
+    """Upload must embed the image and upsert it into Qdrant."""
+
+    embedding, qdrant = mocked_services
+    image_bytes = make_test_image()
+
+    response = client.post(
+        "/api/v1/image-search/upload",
+        data={
+            "image": (BytesIO(image_bytes), "test.png"),
             "product_image_id": "1001",
             "product_id": "2001",
         },
@@ -123,18 +157,38 @@ def test_upload_indexes_image(client, mocked_services):
         "product_id": 2001,
         "indexed": True,
     }
-    embedding.embed.assert_called_once_with(b"fake-image")
+    embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.upsert.assert_called_once()
 
 
-def test_search_returns_qdrant_results(client, mocked_services):
-    """Search must return the results supplied by Qdrant."""
-    embedding, qdrant = mocked_services
+def test_search_rejects_invalid_top_k(client, mocked_services):
+    """Search must reject top_k values outside the allowed range."""
+
+    image_bytes = make_test_image()
 
     response = client.post(
         "/api/v1/image-search/search",
         data={
-            "image": (BytesIO(b"query-image"), "query.png"),
+            "image": (BytesIO(image_bytes), "query.png"),
+            "top_k": "100",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_search_options"
+
+
+def test_search_returns_qdrant_results(client, mocked_services):
+    """Search must return the results supplied by Qdrant."""
+
+    embedding, qdrant = mocked_services
+    image_bytes = make_test_image()
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "query.png"),
             "top_k": "3",
         },
         content_type="multipart/form-data",
@@ -151,5 +205,5 @@ def test_search_returns_qdrant_results(client, mocked_services):
             "score": 0.99,
         }
     ]
-    embedding.embed.assert_called_once_with(b"query-image")
+    embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.query_points.assert_called_once()

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+
 from flask import Blueprint, jsonify, request
+from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
 from qdrant_client.http.models import PointStruct
 
 from schemas.image_search import SearchOptions
@@ -12,10 +16,29 @@ from services.qdrant_client import get_qdrant_service
 
 image_search_bp = Blueprint("image_search", __name__ )
 
+MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
+
+
+def _validate_image(image_bytes: bytes) -> None:
+    """التحقق من أن البيانات صورة صالحة ولم تتجاوز الحجم المسموح."""
+
+    if not image_bytes:
+        raise ValueError("image file is empty")
+
+    if len(image_bytes) > MAX_IMAGE_SIZE_BYTES:
+        raise ValueError("image file is too large; maximum size is 10 MB")
+
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+            image.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+        raise ValueError("invalid image file") from exc
+
 
 @image_search_bp.get("/api/v1/image-search/health")
 def health_check():
     """فحص Flask وQdrant ونموذج Embeddings."""
+
     try:
         qdrant = get_qdrant_service()
         qdrant.ensure_collection()
@@ -42,25 +65,45 @@ def health_check():
 @image_search_bp.post("/api/v1/image-search/upload")
 def upload_image():
     """توليد Embedding للصورة وتخزينه في Qdrant."""
+
     image = request.files.get("image")
     if image is None:
-        return jsonify({"code": "missing_image", "message": "image is required"}), 400
+        return jsonify(
+            {
+                "code": "missing_image",
+                "message": "image is required",
+            }
+        ), 400
 
     try:
         product_image_id = int(request.form["product_image_id"])
         product_id = int(request.form["product_id"])
+
         if product_image_id <= 0 or product_id <= 0:
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return jsonify(
             {
                 "code": "invalid_ids",
-                "message": "positive product_image_id and product_id are required",
+                "message": (
+                    "positive product_image_id and product_id are required"
+                ),
+            }
+        ), 400
+
+    image_bytes = image.read()
+
+    try:
+        _validate_image(image_bytes)
+    except ValueError as exc:
+        return jsonify(
+            {
+                "code": "invalid_image",
+                "message": str(exc),
             }
         ), 400
 
     try:
-        image_bytes = image.read()
         vector = get_embedding_service().embed(image_bytes)
 
         qdrant = get_qdrant_service()
@@ -87,15 +130,26 @@ def upload_image():
             }
         ), 200
     except Exception as exc:
-        return jsonify({"code": "upload_failed", "message": str(exc)}), 503
+        return jsonify(
+            {
+                "code": "upload_failed",
+                "message": str(exc),
+            }
+        ), 503
 
 
 @image_search_bp.post("/api/v1/image-search/search")
 def search_images():
     """البحث عن الصور الأقرب في Qdrant."""
+
     image = request.files.get("image")
     if image is None:
-        return jsonify({"code": "missing_image", "message": "image is required"}), 400
+        return jsonify(
+            {
+                "code": "missing_image",
+                "message": "image is required",
+            }
+        ), 400
 
     try:
         options = SearchOptions.model_validate(
@@ -103,7 +157,29 @@ def search_images():
                 "top_k": request.form.get("top_k", 5),
             }
         )
-        vector = get_embedding_service().embed(image.read())
+    except ValidationError as exc:
+        return jsonify(
+            {
+                "code": "invalid_search_options",
+                "message": "top_k must be an integer between 1 and 20",
+                "details": exc.errors(),
+            }
+        ), 400
+
+    image_bytes = image.read()
+
+    try:
+        _validate_image(image_bytes)
+    except ValueError as exc:
+        return jsonify(
+            {
+                "code": "invalid_image",
+                "message": str(exc),
+            }
+        ), 400
+
+    try:
+        vector = get_embedding_service().embed(image_bytes)
 
         qdrant = get_qdrant_service()
         qdrant.ensure_collection()
@@ -125,4 +201,9 @@ def search_images():
 
         return jsonify({"results": results}), 200
     except Exception as exc:
-        return jsonify({"code": "search_failed", "message": str(exc)}), 503
+        return jsonify(
+            {
+                "code": "search_failed",
+                "message": str(exc),
+            }
+        ), 503

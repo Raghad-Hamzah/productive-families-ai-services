@@ -1,4 +1,4 @@
-"""ط®ط¯ظ…ط© ط§ظ„ط§طھطµط§ظ„ ط¨ظ†ظ…ظˆط°ط¬ Gemini ظˆط¥ط±ط¬ط§ط¹ ظ…ط®ط±ط¬ط§طھ ظ…ظ†ط¸ظ…ط©."""
+"""خدمة تحليل رسائل المستخدم باستخدام Gemini وإرجاع مخرجات منظمة."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from schemas.coordinator import ExtractedEntities
 
 
 class GeminiCoordinatorOutput(BaseModel):
-    """ط§ظ„ظ…ط®ط±ط¬ط§طھ ط§ظ„ظ…ظ†ط¸ظ…ط© ط§ظ„ظ…ط·ظ„ظˆط¨ط© ظ…ظ† Gemini."""
+    """المخرجات المنظمة من نموذج Gemini."""
 
     entities: ExtractedEntities
     reply: str
@@ -24,7 +24,7 @@ class GeminiCoordinatorOutput(BaseModel):
 
 
 class GeminiService:
-    """ط¹ظ…ظٹظ„ Gemini ط§ظ„ط®ط§طµ ط¨ط®ط¯ظ…ط© ط§ظ„ظ…ظ†ط³ظ‚."""
+    """عميل Gemini الخاص بخدمة المنسق الذكي."""
 
     def __init__(self) -> None:
         if not GOOGLE_API_KEY:
@@ -46,14 +46,15 @@ class GeminiService:
             GeminiCoordinatorOutput,
         )
 
-
     def respond(self, message: str) -> GeminiCoordinatorOutput:
-        """طھط­ظ„ظٹظ„ ط±ط³ط§ظ„ط© ط§ظ„ظ…ط³طھط®ط¯ظ… ط¨ط§ط³طھط®ط¯ط§ظ… Gemini."""
+        """إرسال رسالة المستخدم إلى Gemini وإرجاع استجابة منظمة."""
+
         prompt = (
             f"{SYSTEM_PROMPT}\n\n"
-            "ط­ظ„ظ‘ظ„ ط±ط³ط§ظ„ط© ط§ظ„ظ…ط³طھط®ط¯ظ… ط§ظ„طھط§ظ„ظٹط© ظپظ‚ط·.\n"
-            "ظ„ط§ طھظ†ط´ط¦ ظ…ظ†طھط¬ط§طھ ط£ظˆ ط£ط³ط¹ط§ط±ظ‹ط§. ط§طھط±ظƒ products ظ„ظ„ظ€ Backend.\n\n"
-            f"ط±ط³ط§ظ„ط© ط§ظ„ظ…ط³طھط®ط¯ظ…:\n{message}"
+            "حلل رسالة المستخدم العربية التالية واستخرج المتطلبات منها.\n"
+            "لا تخترع أي منتجات أو أسعار أو عروض. "
+            "يجب أن تأتي بيانات المنتجات من Backend فقط.\n\n"
+            f"رسالة المستخدم:\n{message}"
         )
 
         result = self.structured_model.invoke(prompt)
@@ -68,11 +69,11 @@ _gemini_service: GeminiService | None = None
 
 
 def get_gemini_service() -> GeminiService:
-    """ط¥ط±ط¬ط§ط¹ ط¹ظ…ظٹظ„ Gemini ظ…ط´طھط±ظƒ."""
+    """إرجاع نسخة مشتركة من خدمة Gemini."""
+
     global _gemini_service
 
     if _gemini_service is None:
         _gemini_service = GeminiService()
 
     return _gemini_service
-
