@@ -9,5 +9,42 @@
     volumes:
       - qdrant_storage:/qdrant/storage
 
+  image-search:
+    build:
+      context: ./image-search-service
+    container_name: productive-families-image-search
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_COLLECTION: product_images
+    depends_on:
+      - qdrant
+
+  analytics:
+    build:
+      context: ./analytics-service
+    container_name: productive-families-analytics
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+
+  coordinator:
+    build:
+      context: ./coordinator-service
+    container_name: productive-families-coordinator
+    restart: unless-stopped
+    ports:
+      - "5002:5002"
+    env_file:
+      - ./coordinator-service/.env
+    environment:
+      LLM_PROVIDER: gemini
+      LLM_MODEL_NAME: gemini-3.6-flash
+    depends_on:
+      - image-search
+      - analytics
+
 volumes:
   qdrant_storage:
