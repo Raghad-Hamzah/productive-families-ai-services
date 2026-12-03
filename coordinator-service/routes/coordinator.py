@@ -1,0 +1,58 @@
+"""مسارات خدمة المنسق الذكي."""
+
+from __future__ import annotations
+
+from flask import Blueprint, jsonify, request
+from pydantic import ValidationError
+
+from config import LLM_MODEL_NAME
+from schemas.coordinator import CoordinatorRequest
+from services.coordinator_service import get_coordinator_service
+
+
+coordinator_bp = Blueprint("coordinator", __name__)
+
+
+@coordinator_bp.get("/api/v1/coordinator/health")
+def health_check():
+    """فحص جاهزية Gemini والمنسق."""
+    service = get_coordinator_service()
+
+    try:
+        service_name = service.check_llm()
+    except Exception as exc:
+        return jsonify(
+            {
+                "healthy": False,
+                "llm_ready": False,
+                "agent_ready": True,
+                "reason": str(exc),
+            }
+        ), 503
+
+    return jsonify(
+        {
+            "healthy": True,
+            "llm_ready": True,
+            "agent_ready": True,
+            "provider": "gemini",
+            "model": service_name,
+        }
+    ), 200
+
+
+@coordinator_bp.post("/api/v1/coordinator/respond")
+def respond():
+    """إرجاع رد المنسق والتحقق من المدخلات."""
+    try:
+        payload = CoordinatorRequest.model_validate(request.get_json())
+    except (ValidationError, TypeError):
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "valid coordinator request is required",
+            }
+        ), 400
+
+    response = get_coordinator_service().respond(payload)
+    return jsonify(response.model_dump(mode="json")), 200
