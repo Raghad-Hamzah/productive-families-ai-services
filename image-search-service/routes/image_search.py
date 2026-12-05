@@ -44,15 +44,18 @@ def health_check():
         qdrant.ensure_collection()
 
         embedding = get_embedding_service()
+        qdrant_ready = qdrant.is_ready()
+        embedding_ready = embedding.dimension == 1280
+        healthy = qdrant_ready and embedding_ready
 
-        return jsonify(
-            {
-                "healthy": qdrant.is_ready() and embedding.dimension == 1280,
-                "qdrant": qdrant.is_ready(),
-                "embedding_model": "EfficientNet-B0",
-                "embedding_dimension": embedding.dimension,
-            }
-        ), 200
+        response = {
+            "healthy": healthy,
+            "qdrant": qdrant_ready,
+            "embedding_model": "EfficientNet-B0",
+            "embedding_dimension": embedding.dimension,
+        }
+
+        return jsonify(response), 200 if healthy else 503
     except Exception as exc:
         return jsonify(
             {
@@ -60,6 +63,7 @@ def health_check():
                 "reason": str(exc),
             }
         ), 503
+
 
 
 @image_search_bp.post("/api/v1/image-search/upload")
