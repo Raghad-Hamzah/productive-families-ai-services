@@ -8,6 +8,18 @@
       - "6334:6334"
     volumes:
       - qdrant_storage:/qdrant/storage
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ \"$$line\" == *200* ]]",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   image-search:
     build:
@@ -20,7 +32,20 @@
       QDRANT_URL: http://qdrant:6333
       QDRANT_COLLECTION: product_images
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/v1/image-search/health', timeout=5)",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
 
   analytics:
     build:
@@ -29,6 +54,18 @@
     restart: unless-stopped
     ports:
       - "5001:5001"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5001/api/v1/analytics/health', timeout=5)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   coordinator:
     build:
@@ -38,13 +75,28 @@
     ports:
       - "5002:5002"
     env_file:
-      - ./coordinator-service/.env
+      - path: ./coordinator-service/.env
+        required: false
     environment:
-      LLM_PROVIDER: gemini
-      LLM_MODEL_NAME: gemini-3.6-flash
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-gemini-2.5-flash}
     depends_on:
-      - image-search
-      - analytics
+      image-search:
+        condition: service_healthy
+      analytics:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/api/v1/coordinator/health', timeout=5)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   qdrant_storage:
