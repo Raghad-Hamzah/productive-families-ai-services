@@ -160,6 +160,10 @@ def test_upload_indexes_image(client, mocked_services):
     embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.upsert.assert_called_once()
 
+    upsert_kwargs = qdrant.client.upsert.call_args.kwargs
+    assert upsert_kwargs["wait"] is True
+
+
 
 def test_search_rejects_invalid_top_k(client, mocked_services):
     """Search must reject top_k values outside the allowed range."""
@@ -207,3 +211,202 @@ def test_search_returns_qdrant_results(client, mocked_services):
     ]
     embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.query_points.assert_called_once()
+def test_delete_existing_image_returns_deleted_true(
+    client,
+    mocked_services,
+):
+    """Delete must remove an existing vector."""
+
+    _, qdrant = mocked_services
+    qdrant.client.retrieve.return_value = [
+        SimpleNamespace(id=1001)
+    ]
+
+    response = client.delete(
+        "/api/v1/image-search/images/1001"
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "product_image_id": 1001,
+        "deleted": True,
+    }
+
+    qdrant.client.delete.assert_called_once()
+    delete_kwargs = qdrant.client.delete.call_args.kwargs
+    assert delete_kwargs["wait"] is True
+
+
+def test_delete_missing_image_is_idempotent(
+    client,
+    mocked_services,
+):
+    """Deleting a missing vector must remain successful."""
+
+    _, qdrant = mocked_services
+    qdrant.client.retrieve.return_value = []
+
+    response = client.delete(
+        "/api/v1/image-search/images/1001"
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "product_image_id": 1001,
+        "deleted": False,
+    }
+
+    qdrant.client.delete.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "image_id",
+    ["0", "-5", "abc", "1.5"],
+)
+def test_delete_rejects_invalid_ids(
+    client,
+    mocked_services,
+    image_id,
+):
+    """Delete must reject invalid product image IDs."""
+
+    response = client.delete(
+        f"/api/v1/image-search/images/{image_id}"
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_ids"
+    assert response.get_json()["details"] == []
+
+
+def test_delete_returns_503_when_qdrant_fails(
+    client,
+    mocked_services,
+):
+    """Delete must return 503 when Qdrant fails."""
+
+    _, qdrant = mocked_services
+    qdrant.client.retrieve.side_effect = RuntimeError(
+        "Qdrant unavailable"
+    )
+
+    response = client.delete(
+        "/api/v1/image-search/images/1001"
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "delete_failed"
+    assert response.get_json()["details"] == []
+
+
+def test_health_returns_503_when_qdrant_not_ready(
+    client,
+    mocked_services,
+):
+    """Health must return 503 when Qdrant is not ready."""
+
+    _, qdrant = mocked_services
+    qdrant.is_ready.return_value = False
+
+    response = client.get(
+        "/api/v1/image-search/health"
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["healthy"] is False
+
+def test_search_rejects_missing_image(client):
+    """Search must reject requests without an image."""
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={"top_k": "5"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "missing_image"
+
+
+def test_search_rejects_invalid_image(client, mocked_services):
+    """Search must reject corrupted image files."""
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(b"not-an-image"), "query.png"),
+            "top_k": "5",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_image"
+
+
+def test_upload_returns_503_when_qdrant_fails(
+    client,
+    mocked_services,
+):
+    """Upload must return 503 when Qdrant fails."""
+
+    _, qdrant = mocked_services
+    qdrant.ensure_collection.side_effect = RuntimeError(
+        "Qdrant unavailable"
+    )
+
+    response = client.post(
+        "/api/v1/image-search/upload",
+        data={
+            "image": (BytesIO(make_test_image()), "test.png"),
+            "product_image_id": "1001",
+            "product_id": "2001",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "upload_failed"
+
+
+def test_search_returns_503_when_qdrant_fails(
+    client,
+    mocked_services,
+):
+    """Search must return 503 when Qdrant fails."""
+
+    _, qdrant = mocked_services
+    qdrant.ensure_collection.side_effect = RuntimeError(
+        "Qdrant unavailable"
+    )
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(make_test_image()), "query.png"),
+            "top_k": "5",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "search_failed"
+
+
+def test_health_returns_503_when_embedding_dimension_is_invalid(
+    client,
+    mocked_services,
+):
+    """Health must return 503 when embedding dimension is invalid."""
+
+    embedding, _ = mocked_services
+    embedding.dimension = 512
+
+    response = client.get(
+        "/api/v1/image-search/health"
+    )
+
+    assert response.status_code == 503
+
+    data = response.get_json()
+    assert data["healthy"] is False
+    assert data["embedding_dimension"] == 512

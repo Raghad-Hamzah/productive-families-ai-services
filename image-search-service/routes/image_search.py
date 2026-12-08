@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from io import BytesIO
+import re
 
 from flask import Blueprint, jsonify, request
 from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
+from qdrant_client.http import models
 from qdrant_client.http.models import PointStruct
 
 from schemas.image_search import SearchOptions
@@ -64,6 +66,75 @@ def health_check():
             }
         ), 503
 
+@image_search_bp.delete(
+    "/api/v1/image-search/images/<product_image_id>"
+)
+def delete_image(product_image_id: str):
+    """حذف متجه صورة من Qdrant بطريقة قابلة لإعادة المحاولة."""
+
+    if not re.fullmatch(r"[0-9]+", product_image_id):
+        return jsonify(
+            {
+                "code": "invalid_ids",
+                "message": "positive product_image_id is required",
+                "details": [],
+            }
+        ), 400
+
+    parsed_id = int(product_image_id)
+
+    if parsed_id <= 0:
+        return jsonify(
+            {
+                "code": "invalid_ids",
+                "message": "positive product_image_id is required",
+                "details": [],
+            }
+        ), 400
+
+    try:
+        qdrant = get_qdrant_service()
+        qdrant.ensure_collection()
+
+        existing_points = qdrant.client.retrieve(
+            collection_name=qdrant.collection_name,
+            ids=[parsed_id],
+            with_payload=False,
+            with_vectors=False,
+        )
+
+        if not existing_points:
+            return jsonify(
+                {
+                    "product_image_id": parsed_id,
+                    "deleted": False,
+                }
+            ), 200
+
+        qdrant.client.delete(
+            collection_name=qdrant.collection_name,
+            points_selector=models.PointIdsList(
+                points=[parsed_id],
+            ),
+            wait=True,
+        )
+
+        return jsonify(
+            {
+                "product_image_id": parsed_id,
+                "deleted": True,
+            }
+        ), 200
+
+    except Exception as exc:
+        return jsonify(
+            {
+                "code": "delete_failed",
+                "message": str(exc),
+                "details": [],
+            }
+        ), 503
+
 
 
 @image_search_bp.post("/api/v1/image-search/upload")
@@ -76,6 +147,7 @@ def upload_image():
             {
                 "code": "missing_image",
                 "message": "image is required",
+                "details": [],
             }
         ), 400
 
@@ -89,9 +161,8 @@ def upload_image():
         return jsonify(
             {
                 "code": "invalid_ids",
-                "message": (
-                    "positive product_image_id and product_id are required"
-                ),
+                "message": ("positive product_image_id and product_id are required" ),
+                "details": [],
             }
         ), 400
 
@@ -104,6 +175,7 @@ def upload_image():
             {
                 "code": "invalid_image",
                 "message": str(exc),
+                "details": [],
             }
         ), 400
 
@@ -124,6 +196,8 @@ def upload_image():
                     },
                 )
             ],
+            wait=True,
+
         )
 
         return jsonify(
@@ -138,6 +212,7 @@ def upload_image():
             {
                 "code": "upload_failed",
                 "message": str(exc),
+                "details": [],
             }
         ), 503
 
@@ -152,6 +227,7 @@ def search_images():
             {
                 "code": "missing_image",
                 "message": "image is required",
+                "details": [],
             }
         ), 400
 
@@ -179,6 +255,7 @@ def search_images():
             {
                 "code": "invalid_image",
                 "message": str(exc),
+                "details": [],
             }
         ), 400
 
@@ -209,5 +286,6 @@ def search_images():
             {
                 "code": "search_failed",
                 "message": str(exc),
+                "details": [],
             }
         ), 503

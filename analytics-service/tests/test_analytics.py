@@ -1,4 +1,4 @@
-﻿"""Analytics service tests."""
+"""Analytics service tests."""
 
 import pytest
 
@@ -129,3 +129,102 @@ def test_clean_metrics_create_default_recommendation(client):
     ]
     assert data["based_on_metrics"]["active_products"] == 12
     assert data["based_on_metrics"]["total_orders"] == 40
+
+
+def test_zero_orders_keep_zero_values_and_default_recommendation(client):
+    """Zero orders must remain zero without invented values."""
+    metrics = base_metrics()
+    metrics.update(
+        {
+            "total_orders": 0,
+            "completed_orders": 0,
+            "rejected_orders": 0,
+            "total_order_value_sar": "0.00",
+            "total_order_value_yer": "0.00",
+        }
+    )
+
+    response = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 504, "metrics": metrics},
+    )
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["based_on_metrics"]["total_orders"] == 0
+    assert data["based_on_metrics"]["completed_orders"] == 0
+    assert data["based_on_metrics"]["rejected_orders"] == 0
+    assert data["based_on_metrics"]["total_order_value_sar"] == "0.00"
+    assert data["based_on_metrics"]["total_order_value_yer"] == "0.00"
+    assert data["recommendations"][0]["priority"] == "low"
+
+
+def test_sar_only_values_are_preserved(client):
+    """SAR-only metrics must preserve the YER zero value."""
+    metrics = base_metrics()
+    metrics.update(
+        {
+            "total_order_value_sar": "1250.50",
+            "total_order_value_yer": "0.00",
+        }
+    )
+
+    response = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 505, "metrics": metrics},
+    )
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["based_on_metrics"]["total_order_value_sar"] == "1250.50"
+    assert data["based_on_metrics"]["total_order_value_yer"] == "0.00"
+
+
+def test_yer_only_values_are_preserved(client):
+    """YER-only metrics must preserve the SAR zero value."""
+    metrics = base_metrics()
+    metrics.update(
+        {
+            "total_order_value_sar": "0.00",
+            "total_order_value_yer": "850000.00",
+        }
+    )
+
+    response = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 506, "metrics": metrics},
+    )
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["based_on_metrics"]["total_order_value_sar"] == "0.00"
+    assert data["based_on_metrics"]["total_order_value_yer"] == "850000.00"
+
+
+def test_both_currency_values_are_preserved_separately(client):
+    """SAR and YER values must remain separate and unchanged."""
+    metrics = base_metrics()
+    metrics.update(
+        {
+            "total_order_value_sar": "300.25",
+            "total_order_value_yer": "420000.75",
+        }
+    )
+
+    response = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 507, "metrics": metrics},
+    )
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["based_on_metrics"]["total_order_value_sar"] == "300.25"
+    assert data["based_on_metrics"]["total_order_value_yer"] == "420000.75"

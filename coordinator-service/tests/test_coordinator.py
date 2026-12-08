@@ -1,5 +1,5 @@
-﻿"""Coordinator service tests."""
-
+"""Coordinator service tests."""
+from routes import coordinator as coordinator_route_module
 from unittest.mock import Mock
 
 import pytest
@@ -142,3 +142,120 @@ def test_respond_route_handles_inactive_subscription(client):
     assert data["source"] == "fallback"
     assert data["needs_clarification"] is False
     assert "\u0627\u0634\u062a\u0631\u0627\u0643 \u0641\u0639\u0627\u0644" in data["reply"]
+
+
+def test_fallback_extracts_product_budget_and_location(monkeypatch):
+    """Fallback must extract explicit entities."""
+    gemini_mock = Mock()
+    gemini_mock.respond.side_effect = RuntimeError(
+        "Gemini unavailable"
+    )
+
+    monkeypatch.setattr(
+        coordinator_module,
+        "get_gemini_service",
+        lambda: gemini_mock,
+    )
+
+    service = CoordinatorService()
+    request = CoordinatorRequest(
+        message=(
+            "أريد عطرًا لزواج بميزانية 50000 "
+            "في صنعاء، مديرية بني الحارث"
+        ),
+        subscription_active=True,
+    )
+
+    response = service.respond(request)
+
+    assert response.source == "fallback"
+    assert response.entities.occasion == "زواج"
+    assert response.entities.product_type == "عطر"
+    assert response.entities.budget == 50000
+    assert response.entities.governorate == "صنعاء"
+    assert response.entities.district == "بني الحارث"
+    assert response.products == []
+
+
+def test_fallback_does_not_invent_missing_entities(monkeypatch):
+    """Fallback must leave unspecified entities empty."""
+    gemini_mock = Mock()
+    gemini_mock.respond.side_effect = RuntimeError(
+        "Gemini unavailable"
+    )
+
+    monkeypatch.setattr(
+        coordinator_module,
+        "get_gemini_service",
+        lambda: gemini_mock,
+    )
+
+    service = CoordinatorService()
+    request = CoordinatorRequest(
+        message="أريد هدية لزواج",
+        subscription_active=True,
+    )
+
+    response = service.respond(request)
+
+    assert response.source == "fallback"
+    assert response.entities.occasion == "زواج"
+    assert response.entities.product_type is None
+    assert response.entities.budget is None
+    assert response.entities.governorate is None
+    assert response.entities.district is None
+
+def test_health_returns_healthy_when_gemini_is_ready(
+    client,
+    monkeypatch,
+):
+    """Health must return 200 when Gemini is ready."""
+    service_mock = Mock()
+    service_mock.check_llm.return_value = "models/gemini-2.5-flash"
+
+    monkeypatch.setattr(
+    coordinator_route_module,
+    "get_coordinator_service",
+    lambda: service_mock,
+    )
+
+
+    response = client.get("/api/v1/coordinator/health")
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["healthy"] is True
+    assert data["llm_ready"] is True
+    assert data["agent_ready"] is True
+    assert data["provider"] == "gemini"
+    assert data["model"] == "models/gemini-2.5-flash"
+
+
+def test_health_returns_503_when_gemini_is_unavailable(
+    client,
+    monkeypatch,
+):
+    """Health must return 503 when Gemini is unavailable."""
+    service_mock = Mock()
+    service_mock.check_llm.side_effect = RuntimeError(
+        "Gemini unavailable"
+    )
+
+    monkeypatch.setattr(
+    coordinator_route_module,
+    "get_coordinator_service",
+    lambda: service_mock,
+    )
+
+
+    response = client.get("/api/v1/coordinator/health")
+
+    assert response.status_code == 503
+
+    data = response.get_json()
+
+    assert data["healthy"] is False
+    assert data["llm_ready"] is False
+    assert data["agent_ready"] is True

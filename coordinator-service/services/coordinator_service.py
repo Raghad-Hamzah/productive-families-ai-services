@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from decimal import Decimal
+
 from prompts.occasions import (
     COMMON_OCCASIONS,
     OCCASION_CLARIFICATION_MESSAGE,
@@ -12,6 +15,44 @@ from schemas.coordinator import (
     ExtractedEntities,
 )
 from services.gemini_service import get_gemini_service
+
+
+PRODUCT_TYPES = (
+    "عطر",
+    "عطور",
+    "ملابس",
+    "فستان",
+    "حقيبة",
+    "ساعة",
+    "حلويات",
+    "ورد",
+    "زهور",
+    "إكسسوار",
+    "اكسسوار",
+)
+
+GOVERNORATES = (
+    "صنعاء",
+    "عدن",
+    "تعز",
+    "إب",
+    "الحديدة",
+    "حضرموت",
+    "ذمار",
+    "حجة",
+    "عمران",
+    "المحويت",
+    "صعدة",
+    "مأرب",
+    "شبوة",
+    "لحج",
+    "أبين",
+    "البيضاء",
+    "الجوف",
+    "ريمة",
+    "الضالع",
+    "سقطرى",
+)
 
 
 class CoordinatorService:
@@ -50,13 +91,9 @@ class CoordinatorService:
         return service.model.model
 
     def _fallback_response(self, message: str) -> CoordinatorResponse:
-        """رد احتياطي لا يخترع بيانات."""
-        occasion = next(
-            (item for item in COMMON_OCCASIONS if item in message),
-            None,
-        )
-
-        entities = ExtractedEntities(occasion=occasion)
+        """رد احتياطي يستخرج البيانات المذكورة صراحة فقط."""
+        entities = self._extract_entities(message)
+        occasion = entities.occasion
 
         if occasion is None:
             return CoordinatorResponse(
@@ -78,6 +115,52 @@ class CoordinatorService:
             entities=entities,
             products=[],
             source="fallback",
+        )
+
+    @staticmethod
+    def _extract_entities(message: str) -> ExtractedEntities:
+        """استخراج البيانات الواضحة دون افتراض قيم غير مذكورة."""
+        occasion = next(
+            (item for item in COMMON_OCCASIONS if item in message),
+            None,
+        )
+
+        product_type = next(
+            (item for item in PRODUCT_TYPES if item in message),
+            None,
+        )
+
+        budget = None
+        budget_match = re.search(
+            r"(?:ميزانية|بميزانية)\s*[:\-]?\s*([0-9٠-٩]+(?:[.,][0-9٠-٩]+)?)",
+            message,
+        )
+        if budget_match:
+            raw_budget = budget_match.group(1)
+            raw_budget = raw_budget.translate(
+                str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+            ).replace(",", ".")
+            budget = Decimal(raw_budget)
+
+        governorate = next(
+            (item for item in GOVERNORATES if item in message),
+            None,
+        )
+
+        district = None
+        district_match = re.search(
+            r"مديرية\s+([^،,؛;\n]+)",
+            message,
+        )
+        if district_match:
+            district = district_match.group(1).strip()
+
+        return ExtractedEntities(
+            occasion=occasion,
+            product_type=product_type,
+            budget=budget,
+            governorate=governorate,
+            district=district,
         )
 
 
