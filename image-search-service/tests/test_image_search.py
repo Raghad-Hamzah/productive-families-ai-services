@@ -314,3 +314,99 @@ def test_health_returns_503_when_qdrant_not_ready(
 
     assert response.status_code == 503
     assert response.get_json()["healthy"] is False
+
+def test_search_rejects_missing_image(client):
+    """Search must reject requests without an image."""
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={"top_k": "5"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "missing_image"
+
+
+def test_search_rejects_invalid_image(client, mocked_services):
+    """Search must reject corrupted image files."""
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(b"not-an-image"), "query.png"),
+            "top_k": "5",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_image"
+
+
+def test_upload_returns_503_when_qdrant_fails(
+    client,
+    mocked_services,
+):
+    """Upload must return 503 when Qdrant fails."""
+
+    _, qdrant = mocked_services
+    qdrant.ensure_collection.side_effect = RuntimeError(
+        "Qdrant unavailable"
+    )
+
+    response = client.post(
+        "/api/v1/image-search/upload",
+        data={
+            "image": (BytesIO(make_test_image()), "test.png"),
+            "product_image_id": "1001",
+            "product_id": "2001",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "upload_failed"
+
+
+def test_search_returns_503_when_qdrant_fails(
+    client,
+    mocked_services,
+):
+    """Search must return 503 when Qdrant fails."""
+
+    _, qdrant = mocked_services
+    qdrant.ensure_collection.side_effect = RuntimeError(
+        "Qdrant unavailable"
+    )
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(make_test_image()), "query.png"),
+            "top_k": "5",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "search_failed"
+
+
+def test_health_returns_503_when_embedding_dimension_is_invalid(
+    client,
+    mocked_services,
+):
+    """Health must return 503 when embedding dimension is invalid."""
+
+    embedding, _ = mocked_services
+    embedding.dimension = 512
+
+    response = client.get(
+        "/api/v1/image-search/health"
+    )
+
+    assert response.status_code == 503
+
+    data = response.get_json()
+    assert data["healthy"] is False
+    assert data["embedding_dimension"] == 512

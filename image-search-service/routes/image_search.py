@@ -147,6 +147,7 @@ def upload_image():
             {
                 "code": "missing_image",
                 "message": "image is required",
+                "details": [],
             }
         ), 400
 
@@ -160,9 +161,8 @@ def upload_image():
         return jsonify(
             {
                 "code": "invalid_ids",
-                "message": (
-                    "positive product_image_id and product_id are required"
-                ),
+                "message": ("positive product_image_id and product_id are required" ),
+                "details": [],
             }
         ), 400
 
@@ -175,6 +175,7 @@ def upload_image():
             {
                 "code": "invalid_image",
                 "message": str(exc),
+                "details": [],
             }
         ), 400
 
@@ -211,6 +212,7 @@ def upload_image():
             {
                 "code": "upload_failed",
                 "message": str(exc),
+                "details": [],
             }
         ), 503
 
@@ -225,6 +227,7 @@ def search_images():
             {
                 "code": "missing_image",
                 "message": "image is required",
+                "details": [],
             }
         ), 400
 
@@ -252,6 +255,7 @@ def search_images():
             {
                 "code": "invalid_image",
                 "message": str(exc),
+                "details": [],
             }
         ), 400
 
@@ -282,5 +286,6 @@ def search_images():
             {
                 "code": "search_failed",
                 "message": str(exc),
+                "details": [],
             }
         ), 503
