@@ -10,6 +10,14 @@
 5000
 ```
 
+### منافذ Qdrant
+
+- واجهة HTTP: `6333` — من الجهاز المضيف: `http://localhost:6333`، ومن حاويات Docker Compose: `http://qdrant:6333`.
+- واجهة gRPC: `6334`.
+
+تتصل خدمة البحث بـQdrant داخليًا عبر `http://qdrant:6333`.
+
+
 من مجلد المشروع:
 
 ```powershell
