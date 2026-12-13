@@ -16,7 +16,6 @@ if os.getenv("RUN_INTEGRATION_TESTS") != "1":
     )
 
 from app import create_app
-from services.qdrant_client import get_qdrant_service
 
 
 @pytest.fixture()
@@ -115,6 +114,22 @@ def test_real_qdrant_upload_search_upsert_and_delete(
         "product_image_id": test_product_image_id,
         "deleted": True,
     }
+
+    post_delete_search = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(valid_image_bytes), "query-after-delete.jpg"),
+            "top_k": "5",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert post_delete_search.status_code == 200
+    post_delete_results = post_delete_search.get_json()["results"]
+    assert all(
+        result["product_image_id"] != test_product_image_id
+        for result in post_delete_results
+    )
 
     repeated_delete_response = client.delete(
         f"/api/v1/image-search/images/{test_product_image_id}"
