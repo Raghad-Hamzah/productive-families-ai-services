@@ -1,7 +1,7 @@
 ﻿"""عميل Qdrant لخدمة البحث بالصورة."""
 
 from __future__ import annotations
-
+import threading
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
@@ -49,6 +49,7 @@ class QdrantService:
 
 
 _qdrant_service: QdrantService | None = None
+_qdrant_service_lock = threading.Lock()
 
 
 def get_qdrant_service() -> QdrantService:
@@ -57,6 +58,8 @@ def get_qdrant_service() -> QdrantService:
     global _qdrant_service
 
     if _qdrant_service is None:
-        _qdrant_service = QdrantService()
+        with _qdrant_service_lock:
+            if _qdrant_service is None:
+                _qdrant_service = QdrantService()
 
     return _qdrant_service
