@@ -4,21 +4,20 @@
 
 ## التشغيل
 
-تعمل الخدمة ضمن Docker Compose على المنفذ:
-
-```text
-5000
-```
+تعمل الخدمة ضمن Docker Compose على المنفذ `5000`.
 
 ### منافذ Qdrant
 
 - واجهة HTTP: `6333` — من الجهاز المضيف: `http://localhost:6333`، ومن حاويات Docker Compose: `http://qdrant:6333`.
 - واجهة gRPC: `6334`.
 
-تتصل خدمة البحث بـQdrant داخليًا عبر `http://qdrant:6333`.
+تتصل خدمة البحث بـQdrant داخليًا عبر:
 
+```text
+http://qdrant:6333
+```
 
-من مجلد المشروع:
+من مجلد المشروع شغّلي:
 
 ```powershell
 docker compose -f docker-compose.dev.yml up -d --build image-search
@@ -33,31 +32,94 @@ POST   /api/v1/image-search/search
 DELETE /api/v1/image-search/images/{product_image_id}
 ```
 
-## الحذف
+## فحص الصحة
+
+يعيد مسار الصحة حالة الخدمة، وحالة الاتصال بـQdrant، واسم نموذج استخراج المتجهات وبعده. يعيد `200` عند الجاهزية و`503` عند عدم الجاهزية.
+
+```text
+GET /api/v1/image-search/health
+```
+
+## رفع الصور
+
+يستقبل المسار `POST /api/v1/image-search/upload` طلب `multipart/form-data` بالحقول التالية:
+
+| الحقل | المطلوب | الوصف |
+|---|---|---|
+| `image` | نعم | ملف صورة صالح. |
+| `product_image_id` | نعم | معرّف موجب لصورة المنتج. |
+| `product_id` | نعم | معرّف موجب للمنتج. |
+
+يستخرج المسار متجه الصورة ويخزنه في مجموعة `product_images` داخل Qdrant. إعادة الرفع بالمعرّف نفسه تستبدل المتجه السابق.
+
+## البحث بالصور
+
+يستقبل المسار `POST /api/v1/image-search/search` صورة وحقول `multipart/form-data` الاختيارية التالية:
+
+| الحقل | المجال | الافتراضي |
+|---|---:|---:|
+| `top_k` | عدد صحيح من `1` إلى `20` | `5` |
+| `score_threshold` | عدد من `0.0` إلى `1.0` | غير محدد |
+
+`score_threshold` اختياري. عند غيابه لا يمرر المسار حدًا للدرجة إلى Qdrant، حفاظًا على التوافق مع الطلبات الحالية.
+
+يعيد البحث نتيجة بالشكل التالي:
+
+```json
+{
+  "results": [
+    {
+      "product_image_id": 1001,
+      "product_id": 2001,
+      "score": 0.92
+    }
+  ]
+}
+```
+
+يعيد المسار `400` عند صورة أو خيارات بحث غير صالحة، و`503` عند تعذر إتمام البحث بسبب خدمة AI أو Qdrant.
+
+## حذف متجه صورة
 
 ```text
 DELETE /api/v1/image-search/images/{product_image_id}
 ```
 
-يعيد المسار `deleted: true` عند حذف المتجه، و`deleted: false` إذا لم يكن موجودًا. لا يعيد `404` عند تكرار الحذف.
+يعيد المسار `deleted: true` عند حذف المتجه، و`deleted: false` إذا لم يكن موجودًا. هذا السلوك يسمح بتكرار الحذف دون إرجاع `404`.
 
-يعيد `400` عند استخدام معرف غير صالح، و`503` عند فشل Qdrant.
+يعيد `400` عند استخدام معرّف غير صالح، و`503` عند تعذر الحذف من Qdrant.
 
 ## الاختبارات
 
+اختبارات الوحدة:
+
 ```powershell
-docker compose -f docker-compose.dev.yml run --rm image-search pytest -q
+docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python image-search -m pytest tests -q
 ```
 
-لاختبارات التكامل مع Qdrant الحقيقي:
+نتيجة الإصدار `v0.3`:
+
+```text
+28 passed, 1 skipped
+```
+
+يُتخطى ملف اختبار التكامل عند عدم تفعيل `RUN_INTEGRATION_TESTS=1`.
+
+لتشغيل اختبارات التكامل مع Qdrant الحقيقي:
 
 ```powershell
-docker compose -f docker-compose.dev.yml run --rm -e RUN_INTEGRATION_TESTS=1 image-search pytest -q tests/test_image_search_integration.py
+docker compose -f docker-compose.dev.yml run --rm --no-deps -e RUN_INTEGRATION_TESTS=1 --entrypoint python image-search -m pytest tests/test_image_search_integration.py -q
+```
+
+نتيجة اختبار التكامل في `v0.3`:
+
+```text
+6 passed
 ```
 
 ## الإعدادات
 
-تستخدم الخدمة:
+تستخدم الخدمة المتغيرات التالية:
 
 ```text
 QDRANT_URL
@@ -65,10 +127,10 @@ QDRANT_COLLECTION
 IMAGE_SEARCH_TIMEOUT
 ```
 
-لا تضعي أي ملف `.env` أو مفتاح API داخل Git.
+تستخدم الخدمة حاليًا مهلة Qdrant مقدارها `30` ثانية. لا تضعي ملفات `.env` أو أسرارًا فعلية ضمن Git.
 
-## ملاحظات
+## حدود الصور والمتجهات
 
-يبلغ الحد الأقصى الحالي للصورة داخل الخدمة 10MB. يجب أن يتحقق Django Backend وFrontend من الحد المعتمد للمشروع، وهو 5MB، قبل إرسال الصورة.
+الحد الأقصى لحجم الصورة داخل الخدمة `10MB`. يفرض Django Backend حد المشروع `5MB` قبل إرسال الصورة إلى خدمة البحث.
 
-تعتمد الخدمة على متجهات بحجم 1280 ناتجة من EfficientNet-B0، وتخزنها في Collection باسم `product_images`.
+تعتمد الخدمة على متجهات بحجم `1280` ناتجة من EfficientNet-B0، وتخزنها في مجموعة `product_images`.
