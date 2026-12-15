@@ -234,14 +234,20 @@ def search_images():
     try:
         options = SearchOptions.model_validate(
             {
-                "top_k": request.form.get("top_k", 5),
+               "top_k": request.form.get("top_k", 5),
+               "score_threshold": request.form.get("score_threshold"),
             }
         )
+
     except ValidationError as exc:
         return jsonify(
             {
                 "code": "invalid_search_options",
-                "message": "top_k must be an integer between 1 and 20",
+                "message": (
+                    "top_k must be an integer between 1 and 20; "
+                    "score_threshold must be between 0.0 and 1.0"
+                ),
+
                 "details": exc.errors(),
             }
         ), 400
@@ -264,12 +270,17 @@ def search_images():
 
         qdrant = get_qdrant_service()
         qdrant.ensure_collection()
-        response = qdrant.client.query_points(
-            collection_name=qdrant.collection_name,
-            query=vector,
-            limit=options.top_k,
-            with_payload=True,
-        )
+        query_kwargs = {
+             "collection_name": qdrant.collection_name,
+             "query": vector,
+             "limit": options.top_k,
+             "with_payload": True,
+        }
+        if options.score_threshold is not None:
+              query_kwargs["score_threshold"] = options.score_threshold
+
+        response = qdrant.client.query_points(**query_kwargs)
+
 
         results = [
             {

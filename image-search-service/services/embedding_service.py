@@ -1,7 +1,7 @@
 ﻿"""استخراج متجهات الصور باستخدام EfficientNet-B0."""
 
 from __future__ import annotations
-
+import threading
 from io import BytesIO
 
 import torch
@@ -34,13 +34,15 @@ class EmbeddingService:
 
 
 _embedding_service: EmbeddingService | None = None
-
+_embedding_service_lock = threading.Lock()
 
 def get_embedding_service() -> EmbeddingService:
     """إرجاع نسخة واحدة مشتركة من خدمة الـ Embeddings."""
     global _embedding_service
 
     if _embedding_service is None:
-        _embedding_service = EmbeddingService()
+        with _embedding_service_lock:
+            if _embedding_service is None:
+                _embedding_service = EmbeddingService()
 
     return _embedding_service

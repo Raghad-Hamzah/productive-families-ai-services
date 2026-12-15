@@ -141,6 +141,54 @@ def test_real_qdrant_upload_search_upsert_and_delete(
         "deleted": False,
     }
 
+def test_real_qdrant_search_with_threshold_and_multiple_product_images(
+    client,
+    test_product_image_id,
+    valid_image_bytes,
+):
+    """Search should return multiple indexed images belonging to one product."""
+
+    second_image_id = int(uuid4().int % 1_000_000_000) + 1_000_000_000
+    product_id = 990003
+    image_ids = [test_product_image_id, second_image_id]
+
+    try:
+        for image_id in image_ids:
+            upload_response = client.post(
+                "/api/v1/image-search/upload",
+                data={
+                    "image": (BytesIO(valid_image_bytes), "product.jpg"),
+                    "product_image_id": str(image_id),
+                    "product_id": str(product_id),
+                },
+                content_type="multipart/form-data",
+            )
+            assert upload_response.status_code == 200
+
+        search_response = client.post(
+            "/api/v1/image-search/search",
+            data={
+                "image": (BytesIO(valid_image_bytes), "query.jpg"),
+                "top_k": "20",
+                "score_threshold": "0.5",
+            },
+            content_type="multipart/form-data",
+        )
+
+        assert search_response.status_code == 200
+        results = search_response.get_json()["results"]
+        matching_results = [
+            result for result in results if result["product_id"] == product_id
+        ]
+
+        assert {result["product_image_id"] for result in matching_results} == set(
+            image_ids
+        )
+        assert all(result["score"] >= 0.5 for result in matching_results)
+    finally:
+        for image_id in image_ids:
+            client.delete(f"/api/v1/image-search/images/{image_id}")
+
 
 @pytest.mark.parametrize("top_k", ["0", "21", "abc"])
 def test_real_service_rejects_invalid_top_k(client, valid_image_bytes, top_k):

@@ -182,6 +182,28 @@ def test_search_rejects_invalid_top_k(client, mocked_services):
     assert response.status_code == 400
     assert response.get_json()["code"] == "invalid_search_options"
 
+@pytest.mark.parametrize("score_threshold", ["-0.01", "1.01", "abc"])
+def test_search_rejects_invalid_score_threshold(
+    client,
+    mocked_services,
+    score_threshold,
+):
+    """Search must reject score thresholds outside the allowed range."""
+
+    image_bytes = make_test_image()
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "query.png"),
+            "score_threshold": score_threshold,
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_search_options"
+
 
 def test_search_returns_qdrant_results(client, mocked_services):
     """Search must return the results supplied by Qdrant."""
@@ -211,6 +233,34 @@ def test_search_returns_qdrant_results(client, mocked_services):
     ]
     embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.query_points.assert_called_once()
+    query_kwargs = qdrant.client.query_points.call_args.kwargs
+    assert "score_threshold" not in query_kwargs
+
+@pytest.mark.parametrize("score_threshold", ["0.0", "0.5", "1.0"])
+def test_search_passes_valid_score_threshold_to_qdrant(
+    client,
+    mocked_services,
+    score_threshold,
+):
+    """Search must pass a valid score threshold to Qdrant."""
+
+    _, qdrant = mocked_services
+    image_bytes = make_test_image()
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "query.png"),
+            "score_threshold": score_threshold,
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    query_kwargs = qdrant.client.query_points.call_args.kwargs
+    assert query_kwargs["score_threshold"] == float(score_threshold)
+
+
 def test_delete_existing_image_returns_deleted_true(
     client,
     mocked_services,

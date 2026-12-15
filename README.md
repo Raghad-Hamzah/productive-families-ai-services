@@ -1,12 +1,12 @@
 # productive-families-ai-services
 
-خدمات الذكاء الاصطناعي لمنصة سوق الأسر المنتجة. يعمل المستودع كطبقة مستقلة تتكامل مع Django Backend، ويحتوي على خدمات البحث بالصور والتحليلات والمنسق الذكي.
+خدمات البحث بالصور والتحليلات وتنسيق الاستجابات لمنصة سوق الأسر المنتجة. يعمل المستودع كطبقة مستقلة تتكامل مع Django Backend.
 
 ## الخدمات
 
-- **Image Search Service:** استخراج Embeddings باستخدام EfficientNet-B0 والبحث عن الصور المتشابهة عبر Qdrant.
+- **Image Search Service:** استخراج متجهات الصور باستخدام EfficientNet-B0 والبحث عن الصور المتشابهة عبر Qdrant.
 - **Analytics Service:** تحليل مؤشرات المتجر وإرجاع توصيات مبنية على بيانات يرسلها Backend دون اختراع أرقام.
-- **Coordinator Service:** استخراج متطلبات المستخدم للمناسبات باستخدام Gemini مع وضع احتياطي آمن عند تعذر استخدام النموذج.
+- **Coordinator Service:** تنظيم استجابة المساعد بناءً على إعدادات البيئة، مع وضع احتياطي عند تعذر استخدام النموذج الخارجي.
 - **Qdrant:** تخزين متجهات صور المنتجات والبحث فيها.
 
 ## المنافذ
@@ -21,7 +21,7 @@
 
 ## التشغيل باستخدام Docker Compose
 
-شغّلي Docker Desktop، ثم نفذي الأمر من مجلد المشروع:
+شغّلي Docker Desktop، ثم نفّذي الأمر من مجلد المشروع:
 
 ```powershell
 docker compose -f docker-compose.dev.yml up -d --build
@@ -43,15 +43,13 @@ docker compose -f docker-compose.dev.yml down
 
 ## فحص الصحة
 
-مسارات فحص الصحة:
-
 ```text
 GET http://localhost:5000/api/v1/image-search/health
 GET http://localhost:5001/api/v1/analytics/health
 GET http://localhost:5002/api/v1/coordinator/health
 ```
 
-في PowerShell يمكن تنفيذ الفحوص بهذه الأوامر:
+يمكن تنفيذ الفحوص من PowerShell:
 
 ```powershell
 Invoke-RestMethod "http://localhost:5000/api/v1/image-search/health" |
@@ -66,33 +64,25 @@ Invoke-RestMethod "http://localhost:5002/api/v1/coordinator/health" |
 
 ## اختبارات الخدمات
 
-شغّلي اختبارات كل خدمة داخل Docker:
+نفّذي اختبارات الخدمات داخل Docker:
 
 ```powershell
-docker compose -f docker-compose.dev.yml run --rm image-search pytest -q
-docker compose -f docker-compose.dev.yml run --rm analytics pytest -q
-docker compose -f docker-compose.dev.yml run --rm coordinator pytest -q
+docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python image-search -m pytest tests -q
+docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python analytics -m pytest -q
+docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
 لتشغيل اختبارات التكامل مع Qdrant الحقيقي:
 
 ```powershell
-docker compose -f docker-compose.dev.yml run --rm -e RUN_INTEGRATION_TESTS=1 image-search pytest -q tests/test_image_search_integration.py
+docker compose -f docker-compose.dev.yml run --rm --no-deps -e RUN_INTEGRATION_TESTS=1 --entrypoint python image-search -m pytest tests/test_image_search_integration.py -q
 ```
 
-اختبارات التكامل لا تعمل افتراضيًا مع اختبارات Unit، ولا تعمل إلا عند تمرير:
-
-```text
-RUN_INTEGRATION_TESTS=1
-```
+تُتخطى اختبارات التكامل عند عدم ضبط `RUN_INTEGRATION_TESTS=1`.
 
 ## Image Search Service
 
-المنفذ:
-
-```text
-5000
-```
+تعمل الخدمة على المنفذ `5000`. وتستخدم EfficientNet-B0 لاستخراج المتجهات، ثم تخزنها في مجموعة `product_images` داخل Qdrant.
 
 المسارات الرئيسية:
 
@@ -103,43 +93,24 @@ POST   /api/v1/image-search/search
 DELETE /api/v1/image-search/images/{product_image_id}
 ```
 
-يستخدم المسار `upload` نموذج EfficientNet-B0 لاستخراج المتجه، ثم يخزنه في Collection باسم `product_images` داخل Qdrant.
+يستقبل مسار البحث صورة وحقلي البحث الاختياريين التاليين:
 
-يستخدم المسار `search` صورة الاستعلام للبحث عن الصور الأقرب وإرجاع المنتجات المرتبطة بالمتجهات.
+| الحقل | الوصف |
+|---|---|
+| `top_k` | عدد النتائج من `1` إلى `20`، والافتراضي `5`. |
+| `score_threshold` | حد اختياري للدرجة من `0.0` إلى `1.0`. إذا لم يُرسل، لا يُمرّر حد درجة إلى Qdrant. |
 
-يستخدم مسار الحذف:
+يرجع البحث قائمة نتائج تحتوي على `product_image_id` و`product_id` و`score`. ويعيد `400` عند الصورة أو خيارات البحث غير الصالحة، و`503` عند تعذر إتمام البحث.
 
-```text
-DELETE /api/v1/image-search/images/{product_image_id}
-```
+يستقبل مسار الرفع `image` و`product_image_id` و`product_id`. بعد إنشاء المتجه أو استبداله يعيد نتيجة فهرسة الصورة.
 
-ويعيد:
+يحذف المسار `DELETE /api/v1/image-search/images/{product_image_id}` متجه الصورة المحددة. يعيد `deleted: true` عند حذف المتجه، و`deleted: false` إذا لم يكن موجودًا. تكرار الحذف لا يعيد `404`.
 
-```json
-{
-  "product_image_id": 1001,
-  "deleted": true
-}
-```
-
-عند حذف المتجه بنجاح، ويعيد:
-
-```json
-{
-  "product_image_id": 1001,
-  "deleted": false
-}
-```
-
-إذا لم يكن المتجه موجودًا مسبقًا. هذا السلوك idempotent ولا يعيد `404` عند تكرار الحذف.
+تتصل الخدمة بـQdrant داخليًا عبر `http://qdrant:6333`. يستخدم عميل Qdrant مهلة `IMAGE_SEARCH_TIMEOUT`، وقيمتها الحالية `30` ثانية.
 
 ## Analytics Service
 
-المنفذ:
-
-```text
-5001
-```
+تعمل الخدمة على المنفذ `5001`، وتستقبل مؤشرات حقيقية محسوبة من Django Backend ثم تنشئ توصيات منظمة باستخدام قواعد ثابتة.
 
 المسارات الرئيسية:
 
@@ -148,22 +119,11 @@ GET  /api/v1/analytics/health
 POST /api/v1/analytics/merchant-insights
 ```
 
-تستقبل الخدمة مؤشرات حقيقية محسوبة من Django Backend، ثم تنشئ توصيات منظمة باستخدام قواعد ثابتة.
-
-لا تضيف الخدمة أرقامًا أو منتجات أو بيانات غير موجودة في الطلب. وتشمل القواعد الحالية:
-
-- المنتجات قليلة الطلب.
-- الطلبات المرفوضة.
-- عدم وجود منتجات نشطة.
-- توصية افتراضية عند عدم وجود حالة تستدعي تنبيهًا.
+لا تضيف الخدمة أرقامًا أو منتجات أو بيانات غير موجودة في الطلب. وتشمل القواعد الحالية المنتجات قليلة الطلب، والطلبات المرفوضة، وعدم وجود منتجات نشطة، وتوصية افتراضية عند عدم وجود حالة تستدعي تنبيهًا.
 
 ## Coordinator Service
 
-المنفذ:
-
-```text
-5002
-```
+تعمل الخدمة على المنفذ `5002`.
 
 المسارات الرئيسية:
 
@@ -172,33 +132,13 @@ GET  /api/v1/coordinator/health
 POST /api/v1/coordinator/respond
 ```
 
-يستخدم Coordinator نموذج Gemini عند توفره، ويعيد:
-
-```text
-source = "llm"
-```
-
-عند نجاح استدعاء النموذج.
-
-عند تعذر استدعاء Gemini، يستخدم وضعًا احتياطيًا آمنًا ويعيد:
-
-```text
-source = "fallback"
-```
-
-يحاول الوضع الاحتياطي استخراج البيانات المذكورة صراحة في رسالة المستخدم، مثل:
-
-- المناسبة.
-- نوع المنتج.
-- الميزانية.
-- المحافظة.
-- المديرية.
+تستخدم الخدمة إعدادات البيئة لتحديد مسار إنشاء الاستجابة. عند تعذر النموذج الخارجي تستخدم وضعًا احتياطيًا لاستخراج البيانات المذكورة صراحة في الرسالة، مثل المناسبة ونوع المنتج والميزانية والمحافظة والمديرية.
 
 لا يخترع الوضع الاحتياطي منتجات أو أسعارًا أو عروضًا غير موجودة في الرسالة.
 
 ## الأسرار ومتغيرات البيئة
 
-لا تضعي أي مفتاح API أو ملف `.env` داخل Git.
+لا تضعي أي ملف `.env` أو سر داخل Git. استخدمي ملفات `.env.example` لمعرفة أسماء المتغيرات المطلوبة، واحتفظي بالقيم الفعلية في ملفات البيئة المحلية غير المتتبعة.
 
 يستخدم Coordinator ملفًا محليًا اختياريًا:
 
@@ -206,51 +146,45 @@ source = "fallback"
 coordinator-service/.env
 ```
 
-الملف المرجعي الآمن الذي يمكن رفعه إلى Git هو:
-
-```text
-coordinator-service/.env.example
-```
-
-يجب وضع مفتاح Gemini في الملف المحلي فقط عند الحاجة إلى تشغيل Gemini فعليًا، مع عدم رفع الملف إلى GitHub.
-
 ## الحالة الحالية
 
-تم تنفيذ ما يلي:
-
-- تشغيل الخدمات الأربع باستخدام Docker Compose.
-- إضافة Healthchecks إلى Qdrant والخدمات الثلاث.
-- ربط الخدمات باستخدام `depends_on` مع شرط `service_healthy`.
-- تحميل أوزان EfficientNet-B0 أثناء بناء صورة Image Search.
-- إضافة مسار حذف متجه صورة المنتج.
-- إضافة اختبارات Unit لخدمات Image Search وAnalytics وCoordinator.
-- إضافة اختبارات Integration مع Qdrant الحقيقي.
-- اختبار حالات فشل Qdrant وFallback وHealth.
-- التأكد من عدم وجود مفاتيح API أو ملفات `.env` ضمن الملفات المتتبعة.
-
-نتائج الاختبارات الحالية:
+اكتملت التغييرات الفنية لإصدار `v0.3` على الفرع:
 
 ```text
-Image Search: 20 passed, 1 skipped
-Analytics: 9 passed
-Coordinator: 9 passed, 1 warning
-Integration: 5 passed
+feat/v03-image-search-integration
 ```
 
-تحذير Coordinator متعلق بتبعية Gemini القديمة، ولا يمنع نجاح الاختبارات.
+تشمل التغييرات إضافة `score_threshold` الاختياري، وتأمين تهيئة خدمات Embedding وQdrant عند الطلبات المتزامنة، والتحقق من تكامل البحث بالصورة مع Django.
+
+اجتازت الاختبارات والسيناريوهات التالية:
+
+```text
+Image Search: 28 passed, 1 skipped
+Image Search Integration: 6 passed
+Analytics: 9 passed
+Coordinator: 9 passed, 1 warning
+Backend: 128 passed
+```
+
+تحذير Coordinator متعلق بتبعية قديمة ولا يمنع نجاح الاختبارات.
+
+نجح الاختبار الحي لرفع الصورة وفهرستها والبحث عنها، وحذف المتجه عند الأرشفة، وإعادة فهرسته عند إعادة التنشيط، وحذفه عند حذف الصورة. كما أعاد البحث `503` عند توقف خدمة البحث أو Qdrant. وعند توقف خدمة البحث أثناء الرفع، أعاد Backend `201` مع `ai_indexed: false` مع حفظ الصورة ومصغرتها.
+
+ظهرت المنتجات المتوقعة في المرتبة الأولى في `3/3` عمليات البحث ضمن فحص صور أولي صغير، وليس تقييمًا إحصائيًا رسميًا.
+
+حاويات Qdrant وImage Search وAnalytics وCoordinator بحالة `healthy` بعد الفحوص. لم يُدمج إصدار `v0.3` في `main` بعد.
 
 ## الأعمال المتبقية للإصدار v0.3
 
-- تكامل Django Backend مع رفع الصور وحذف أو استبدال `ProductImage`.
-- اعتماد عقد التكامل النهائي في المستودع الرئيسي للفريق.
-- تطبيق حد الحجم والصيغ المعتمد من Backend وFrontend قبل إرسال الصور.
-- تمرير نتائج المنتجات الحقيقية إلى Coordinator.
-- تطوير سجل المحادثة والحوار متعدد الخطوات.
-- إضافة تكامل كامل بين Backend وخدمات الذكاء الاصطناعي.
+- استكمال سجل الإصدار وتحديث فهارس التوثيق وملفات README.
+- فتح PR بعد اكتمال التوثيق، ثم اجتياز فحوصه ومراجعته قبل الدمج.
+- تحديث عقد التكامل في مستودع المنصة ليشمل حذف متجه الصورة وخيار `score_threshold`.
+
+تطوير الحوار متعدد الخطوات وتمرير نتائج المنتجات الفعلية إلى Coordinator مؤجل إلى `v0.5`.
 
 ## توثيق الإصدارات
 
-يُوثَّق كل إصدار بشكل مستقل ومنظم داخل مجلد `docs/`:
+يُوثَّق كل إصدار بشكل مستقل داخل مجلد `docs/`:
 
-- [الفهرس العام للتوثيق](docs/README.md)
+- [الفهرس العام للتوثيق](docs/README.md )
 - [فهرس إصدارات خدمات الذكاء الاصطناعي](docs/releases/ai-services/README.md)
