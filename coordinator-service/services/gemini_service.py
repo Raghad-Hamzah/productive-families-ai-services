@@ -1,6 +1,8 @@
-"""خدمة تحليل رسائل المستخدم باستخدام Gemini وإرجاع مخرجات منظمة."""
+﻿"""خدمة تحليل رسائل المستخدم باستخدام Gemini وإرجاع مخرجات منظمة."""
 
 from __future__ import annotations
+
+import threading
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
@@ -66,14 +68,17 @@ class GeminiService:
 
 
 _gemini_service: GeminiService | None = None
+_gemini_service_lock = threading.Lock()
 
 
 def get_gemini_service() -> GeminiService:
-    """إرجاع نسخة مشتركة من خدمة Gemini."""
+    """إرجاع نسخة مشتركة من خدمة Gemini بأمان عند التزامن."""
 
     global _gemini_service
 
     if _gemini_service is None:
-        _gemini_service = GeminiService()
+        with _gemini_service_lock:
+            if _gemini_service is None:
+                _gemini_service = GeminiService()
 
     return _gemini_service
