@@ -9,7 +9,7 @@
 | `v0.1` | 30 نوفمبر – 3 ديسمبر 2026 | مكتمل ومُدمج في `main` | تأسيس الخدمات الثلاث في Docker، تشغيل Qdrant `v1.13.4`، تنفيذ EfficientNet-B0 وQdrant والتحليلات والمنسق، و17 اختبار وحدة | [v0.1.md](v0.1.md) |
 | `v0.2` | 4 – 9 ديسمبر 2026 | مكتمل ومُدمج في `main` | إضافة فحوص الصحة، تخزين أوزان EfficientNet-B0 بالصورة، مسار حذف المتجهات، مهلة Qdrant، توحيد أخطاء البحث، واختبارات التكامل والحافة | [v0.2.md](v0.2.md) |
 | `v0.3` | 10 – 15 ديسمبر 2026 | مكتمل ومدمج في `main` عبر PR #12 وPR #13 | إضافة `score_threshold`، تأمين تهيئة Embedding وQdrant عند التزامن، وتكامل البحث بالصورة مع Django واختبارات الأعطال | [v0.3.md](v0.3.md) |
-| `v0.4` | 17 – 18 ديسمبر 2026 | مكتمل على فرع `feat/v04-ai-services-hardening` وجاهز للـ PR | الحماية الداخلية `AI_INTERNAL_TOKEN`، إخفاء `str(exc)`، توسيع قواعد `Analytics`، صد `Prompt Injection`، فلتر `Anti-Hallucination` لـ `candidate_products`، ودعم `history` والعملة الصريحة | [v0.4.md](v0.4.md) |
+| `v0.4` | 17 – 18 ديسمبر 2026 | مكتمل على فرع `feat/v04-ai-services-hardening` (PR #14 مفتوح للمراجعة قبل الدمج) | الحماية الداخلية `AI_INTERNAL_TOKEN`، إخفاء `str(exc)`، توسيع قواعد `Analytics`، صد `Prompt Injection`، فلتر `Anti-Hallucination` لـ `candidate_products`، تثبيت رسائل الرفض الأمني، ودعم `history` والعملة الصريحة | [v0.4.md](v0.4.md) |
 
 ## قاعدة الإضافة للإصدارات القادمة
 

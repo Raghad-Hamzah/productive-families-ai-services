@@ -136,11 +136,7 @@ POST /api/v1/coordinator/respond
 
 ## الحالة الحالية
 
-اكتملت أعمال الإصدار `v0.4` على الفرع:
-
-```text
-feat/v04-ai-services-hardening
-```
+اكتملت أعمال الإصدار `v0.4` على الفرع `feat/v04-ai-services-hardening` (ضمن **PR #14** المفتوح أمام `main` وآخر commit برمجي `870db0d`).
 
 اجتازت الاختبارات التالية داخل Docker:
 
@@ -148,7 +144,7 @@ feat/v04-ai-services-hardening
 Image Search: 33 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 25 passed
-Coordinator: 41 passed, 1 warning
+Coordinator: 43 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.
