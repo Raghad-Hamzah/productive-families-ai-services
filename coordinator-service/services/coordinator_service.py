@@ -213,17 +213,20 @@ class CoordinatorService:
             needs_clarification = result.needs_clarification
             clarification_question = result.clarification_question
 
+            preserve_safety_reply = False
             if self._contains_sensitive_leak(reply) or self._contains_sensitive_leak(
                 clarification_question or ""
             ):
                 reply = SAFE_REFUSAL_MESSAGE
                 clarification_question = None
                 needs_clarification = False
+                preserve_safety_reply = True
 
             if had_hallucination and not request.candidate_products:
                 reply = NO_PRODUCTS_MESSAGE
                 clarification_question = None
                 needs_clarification = False
+                preserve_safety_reply = True
 
             response = CoordinatorResponse(
                 reply=reply,
@@ -234,9 +237,15 @@ class CoordinatorService:
                 source="llm",
             )
         except Exception:
+            preserve_safety_reply = False
             response = self._fallback_response(request, message)
 
-        return self._apply_search_readiness(request, message, response)
+        return self._apply_search_readiness(
+            request,
+            message,
+            response,
+            preserve_safety_reply=preserve_safety_reply,
+        )
 
     def check_llm(self) -> str:
         """التحقق من إنشاء عميل Gemini."""
@@ -461,6 +470,7 @@ class CoordinatorService:
         request: CoordinatorRequest,
         message: str,
         response: CoordinatorResponse,
+        preserve_safety_reply: bool = False,
     ) -> CoordinatorResponse:
         """تطبيق قواعد جاهزية البحث والعملة على مخرجات Gemini أو fallback."""
         user_turns = self._user_turns(request, message)
@@ -476,6 +486,20 @@ class CoordinatorService:
             entities = entities.model_copy(update={"currency": explicit_currency})
         elif response.source == "fallback":
             entities = entities.model_copy(update={"currency": None})
+
+        if preserve_safety_reply or response.reply in {
+            SAFE_REFUSAL_MESSAGE,
+            NO_PRODUCTS_MESSAGE,
+        }:
+            return response.model_copy(
+                update={
+                    "entities": entities,
+                    "needs_clarification": False,
+                    "clarification_question": None,
+                    "ready_for_search": False,
+                    "subscription_required": False,
+                }
+            )
 
         has_search_intent = any(self._has_search_intent(turn) for turn in user_turns)
         has_explicit_budget = any(

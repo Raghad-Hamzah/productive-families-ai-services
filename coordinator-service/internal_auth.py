@@ -14,7 +14,7 @@ def register_internal_auth(app: Flask, health_path: str) -> None:
         if request.path == health_path:
             return None
 
-        expected = os.getenv("AI_INTERNAL_TOKEN", "")
+        expected = os.getenv("AI_INTERNAL_TOKEN", "").strip()
         if not expected:
             return None
 
