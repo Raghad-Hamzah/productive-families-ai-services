@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ProductMetric(BaseModel):
@@ -29,6 +29,15 @@ class MerchantMetrics(BaseModel):
     active_offers: int = Field(default=0, ge=0)
     low_demand_products: list[ProductMetric] = Field(default_factory=list)
     participating_campaigns: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_order_counts(self) -> "MerchantMetrics":
+        """Reject order counts that exceed the backend total."""
+        if self.completed_orders + self.rejected_orders > self.total_orders:
+            raise ValueError(
+                "completed_orders and rejected_orders cannot exceed total_orders"
+            )
+        return self
 
 
 class MerchantInsightsRequest(BaseModel):
