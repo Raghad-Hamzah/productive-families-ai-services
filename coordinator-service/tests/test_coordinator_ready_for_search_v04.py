@@ -8,7 +8,7 @@ from services.coordinator_service import CoordinatorService
 
 
 class FailingGemini:
-    def respond(self, message):
+    def respond(self, *args, **kwargs):
         raise RuntimeError("Gemini unavailable in this test")
 
 

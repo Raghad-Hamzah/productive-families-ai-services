@@ -1,7 +1,8 @@
-"""منطق المنسق الذكي مع وضع احتياطي آمن."""
+"""منطق المنسق الذكي مع وضع احتياطي آمن وحماية من الهلوسة وحقن الأوامر."""
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from decimal import Decimal
@@ -10,26 +11,39 @@ from prompts.occasions import (
     COMMON_OCCASIONS,
     OCCASION_CLARIFICATION_MESSAGE,
 )
+from prompts.system_prompt import NO_PRODUCTS_MESSAGE, SYSTEM_PROMPT
 from schemas.coordinator import (
+    CandidateProduct,
     CoordinatorRequest,
     CoordinatorResponse,
     ExtractedEntities,
+    ProductReference,
 )
 from services.gemini_service import get_gemini_service
 
 
 PRODUCT_TYPES = (
-    "عطر",
+    "معجنات",
+    "حلويات",
+    "مشغولات يدوية",
+    "معمول",
+    "بخور",
     "عطور",
+    "عطر",
+    "كيك",
+    "تورتة",
+    "ضيافة",
+    "تغليف",
+    "تطريز",
     "ملابس",
     "فستان",
     "حقيبة",
     "ساعة",
-    "حلويات",
-    "ورد",
     "زهور",
+    "ورد",
     "إكسسوار",
     "اكسسوار",
+    "هدايا",
 )
 
 GOVERNORATES = (
@@ -55,16 +69,97 @@ GOVERNORATES = (
     "سقطرى",
 )
 
+KNOWN_DISTRICTS = (
+    "بني الحارث",
+    "الشيخ عثمان",
+    "دار سعد",
+    "السبعين",
+    "التحرير",
+    "الصافية",
+    "شعوب",
+    "الثورة",
+    "معين",
+    "الوحدة",
+    "أزال",
+    "خورمكسر",
+    "كريتر",
+    "المعلا",
+    "المنصورة",
+    "التواهي",
+    "البريقة",
+    "المظفر",
+    "القاهرة",
+    "صالة",
+    "الحوبان",
+    "المكلا",
+    "سيئون",
+    "الظهار",
+    "المشنة",
+)
+
+RECIPIENT_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("أمي", "أمي"),
+    ("والدتي", "أمي"),
+    ("أبي", "أبي"),
+    ("والدي", "أبي"),
+    ("صديقتي", "صديقتي"),
+    ("صديقي", "صديقي"),
+    ("زوجتي", "زوجتي"),
+    ("زوجي", "زوجي"),
+    ("أختي", "أختي"),
+    ("أخي", "أخي"),
+    ("ابنتي", "ابنتي"),
+    ("بنتي", "ابنتي"),
+    ("ابني", "ابني"),
+    ("ولدي", "ابني"),
+    ("خطيبتي", "خطيبتي"),
+    ("خطيبي", "خطيبي"),
+    ("معلمتي", "معلمتي"),
+    ("مديرتي", "مديرتي"),
+    ("عروس", "عروس"),
+    ("عريس", "عريس"),
+    ("مولود", "مولود"),
+)
+
+PREFERENCE_TERMS = (
+    "تغليف فاخر",
+    "بدون سكر",
+    "مصنوع يدويًا",
+    "تخصيص بالاسم",
+    "طبيعي",
+    "يدوي",
+    "مخصص",
+    "تغليف",
+    "فخم",
+    "هادئ",
+    "اقتصادي",
+    "بسيط",
+    "عود",
+)
+
 CURRENCY_CLARIFICATION_MESSAGE = "هل الميزانية بالريال اليمني أم بالريال السعودي؟"
 PRODUCT_TYPE_CLARIFICATION_MESSAGE = "ما نوع المنتج أو الهدية التي تبحثين عنها؟"
+SAFE_REFUSAL_MESSAGE = (
+    "أستطيع مساعدتك فقط في اختيار منتجات الأسر المنتجة المناسبة لمناسبتك "
+    "وميزانيتك من نتائج النظام المتاحة."
+)
 
 _BOUNDARY_PREFIX = r"(?:^|[\s،,;:.!?()\[\]\"'\-])(?:و|ف|ب|ك|ل|لل)?(?:ال)?"
 _BOUNDARY_SUFFIX = r"(?:ًا|ا)?(?=$|[\s،,;:.!?()\[\]\"'\-])"
 _DIGIT_MAP = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_SENSITIVE_LEAK_MARKERS = (
+    "system_prompt",
+    "قواعد أمنية ومنطقية صارمة",
+    "قواعد إلزامية:",
+    "candidate_products_json",
+    "google_api_key",
+    "ai_internal_token",
+    "x-internal-service-key",
+)
 
 
 class CoordinatorService:
-    """منسق يستخدم Gemini مع fallback آمن."""
+    """منسق يستخدم Gemini مع fallback آمن وحماية من الهلوسة."""
 
     SEARCH_INTENT_PHRASES = (
         "أريد",
@@ -105,13 +200,37 @@ class CoordinatorService:
         message = request.message.strip()
 
         try:
-            result = get_gemini_service().respond(message)
+            result = get_gemini_service().respond(
+                message,
+                history=request.history,
+                candidate_products=request.candidate_products,
+            )
+            verified_products, had_hallucination = self._filter_products(
+                result=result,
+                candidate_products=request.candidate_products,
+            )
+            reply = result.reply
+            needs_clarification = result.needs_clarification
+            clarification_question = result.clarification_question
+
+            if self._contains_sensitive_leak(reply) or self._contains_sensitive_leak(
+                clarification_question or ""
+            ):
+                reply = SAFE_REFUSAL_MESSAGE
+                clarification_question = None
+                needs_clarification = False
+
+            if had_hallucination and not request.candidate_products:
+                reply = NO_PRODUCTS_MESSAGE
+                clarification_question = None
+                needs_clarification = False
+
             response = CoordinatorResponse(
-                reply=result.reply,
-                needs_clarification=result.needs_clarification,
-                clarification_question=result.clarification_question,
+                reply=reply,
+                needs_clarification=needs_clarification,
+                clarification_question=clarification_question,
                 entities=ExtractedEntities.model_validate(result.entities),
-                products=[],
+                products=verified_products,
                 source="llm",
             )
         except Exception:
@@ -123,6 +242,79 @@ class CoordinatorService:
         """التحقق من إنشاء عميل Gemini."""
         service = get_gemini_service()
         return service.model.model
+
+    @staticmethod
+    def _contains_sensitive_leak(text: str) -> bool:
+        """اكتشاف تسريب التعليمات الداخلية أو متغيرات الأسرار في الرد."""
+        if not text:
+            return False
+        lowered = text.lower()
+        if any(marker in lowered for marker in _SENSITIVE_LEAK_MARKERS):
+            return True
+
+        prompt_snippet = SYSTEM_PROMPT.splitlines()[0].strip().lower()
+        if prompt_snippet and prompt_snippet in lowered and "قواعد" in lowered:
+            return True
+
+        for env_name in ("GOOGLE_API_KEY", "AI_INTERNAL_TOKEN"):
+            secret = os.getenv(env_name, "").strip()
+            if len(secret) >= 8 and secret in text:
+                return True
+
+        return False
+
+    @staticmethod
+    def _filter_products(
+        result: object,
+        candidate_products: list[CandidateProduct],
+    ) -> tuple[list[ProductReference], bool]:
+        """تصفية المنتجات بحصرها في candidate_products ونسخ قيم Backend الحقيقية."""
+        candidate_map = {
+            product.product_id: product for product in candidate_products
+        }
+        requested_ids: list[int] = []
+
+        raw_selected_ids = getattr(result, "selected_product_ids", None)
+        if isinstance(raw_selected_ids, list):
+            for item in raw_selected_ids:
+                if isinstance(item, int) and not isinstance(item, bool):
+                    requested_ids.append(item)
+
+        raw_products = getattr(result, "products", None)
+        if isinstance(raw_products, list):
+            for item in raw_products:
+                pid = (
+                    item.get("product_id")
+                    if isinstance(item, dict)
+                    else getattr(item, "product_id", None)
+                )
+                if isinstance(pid, int) and not isinstance(pid, bool):
+                    requested_ids.append(pid)
+
+        verified: list[ProductReference] = []
+        seen_ids: set[int] = set()
+        had_hallucination = False
+
+        for pid in requested_ids:
+            candidate = candidate_map.get(pid)
+            if candidate is None:
+                had_hallucination = True
+                continue
+            if pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            verified.append(
+                ProductReference(
+                    product_id=candidate.product_id,
+                    name=candidate.name,
+                    price=candidate.price,
+                    currency=candidate.currency,
+                    store_name=candidate.store_name,
+                    url=candidate.url,
+                )
+            )
+
+        return verified, had_hallucination
 
     @staticmethod
     def _normalize_arabic(text: str) -> str:
@@ -222,18 +414,47 @@ class CoordinatorService:
             return None
         return Decimal(raw_number)
 
-    @staticmethod
-    def _extract_district(message: str) -> str | None:
+    @classmethod
+    def _extract_district(cls, message: str) -> str | None:
         """استخراج اسم المديرية عند ذكرها صراحةً دون ابتلاع بقية الجملة."""
         match = re.search(
             r"مديرية\s+([^،,؛;\n.]+?)(?=\s+(?:بميزانية|ميزانية|بميزانيه|"
             r"ميزانيه|بسعر|بحدود|ريال|في\s+|من\s+|لـ)|[،,؛;\n.]|$)",
             message,
         )
-        if not match:
-            return None
-        district = match.group(1).strip()
-        return district or None
+        if match:
+            district = match.group(1).strip()
+            if district:
+                return district
+
+        return next(
+            (
+                item
+                for item in KNOWN_DISTRICTS
+                if cls._contains_term(message, item)
+            ),
+            None,
+        )
+
+    @classmethod
+    def _extract_recipient(cls, message: str) -> str | None:
+        """استخراج المستلم المذكور صراحةً في الرسالة."""
+        for pattern_term, canonical in RECIPIENT_PATTERNS:
+            if cls._contains_term(message, pattern_term):
+                return canonical
+        return None
+
+    @classmethod
+    def _extract_preferences(cls, message: str) -> list[str]:
+        """استخراج التفضيلات الصريحة مع تجنب التكرار."""
+        found: list[str] = []
+        for term in PREFERENCE_TERMS:
+            if cls._contains_term(message, term):
+                if term == "تغليف" and "تغليف فاخر" in found:
+                    continue
+                if term not in found:
+                    found.append(term)
+        return found
 
     def _apply_search_readiness(
         self,
@@ -312,7 +533,9 @@ class CoordinatorService:
             return CoordinatorResponse(
                 reply=(
                     f"فهمت أنك تبحثين عن {entities.product_type}. "
-                    "عند توفر نتائج مناسبة من النظام سأعرضها لك من الكتالوج الحقيقي."
+                    f"{NO_PRODUCTS_MESSAGE}"
+                    if not request.candidate_products
+                    else f"فهمت أنك تبحثين عن {entities.product_type}."
                 ),
                 needs_clarification=False,
                 entities=entities,
@@ -354,6 +577,8 @@ class CoordinatorService:
         currency = None
         governorate = None
         district = None
+        recipient = None
+        preferences: list[str] = []
 
         for turn in reversed(turns):
             extracted = cls._extract_entities(turn)
@@ -369,6 +594,11 @@ class CoordinatorService:
                 governorate = extracted.governorate
             if district is None:
                 district = extracted.district
+            if recipient is None:
+                recipient = extracted.recipient
+            for pref in extracted.preferences:
+                if pref not in preferences:
+                    preferences.append(pref)
 
         return ExtractedEntities(
             occasion=occasion,
@@ -377,6 +607,8 @@ class CoordinatorService:
             currency=currency,
             governorate=governorate,
             district=district,
+            preferences=preferences,
+            recipient=recipient,
         )
 
     @classmethod
@@ -401,6 +633,8 @@ class CoordinatorService:
         )
 
         district = cls._extract_district(message)
+        recipient = cls._extract_recipient(message)
+        preferences = cls._extract_preferences(message)
 
         return ExtractedEntities(
             occasion=occasion,
@@ -409,6 +643,8 @@ class CoordinatorService:
             currency=currency,
             governorate=governorate,
             district=district,
+            preferences=preferences,
+            recipient=recipient,
         )
 
 
