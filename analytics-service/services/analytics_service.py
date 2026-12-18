@@ -20,6 +20,17 @@ class AnalyticsService:
         metrics = request.metrics
         recommendations: list[Recommendation] = []
 
+        if metrics.top_products:
+            recommendations.append(
+                Recommendation(
+                    title="تعزيز المنتجات الأكثر طلبًا",
+                    recommendation="استثمري المنتجات الأكثر طلبًا في العروض أو الحملات.",
+                    reason="تتضمن المؤشرات قائمة المنتجات الأكثر طلبًا.",
+                    priority="medium",
+                    based_on_metrics=["top_products"],
+                )
+            )
+
         if metrics.low_demand_products:
             recommendations.append(
                 Recommendation(
@@ -31,7 +42,26 @@ class AnalyticsService:
                 )
             )
 
-        if metrics.rejected_orders > 0:
+        if (
+            metrics.total_orders > 0
+            and metrics.rejected_orders * 5 >= metrics.total_orders
+        ):
+            recommendations.append(
+                Recommendation(
+                    title="ارتفاع نسبة الطلبات المرفوضة",
+                    recommendation=(
+                        "راجعي أسباب رفض الطلبات وتأكدي من دقة توفر المنتجات "
+                        "وأوقات التجهيز لتقليل نسبة الرفض."
+                    ),
+                    reason=(
+                        "بلغت نسبة الطلبات المرفوضة 20% أو أكثر من إجمالي "
+                        "الطلبات المستلمة من Backend."
+                    ),
+                    priority="high",
+                    based_on_metrics=["rejected_orders", "total_orders"],
+                )
+            )
+        elif metrics.rejected_orders > 0:
             recommendations.append(
                 Recommendation(
                     title="مراجعة الطلبات المرفوضة",
@@ -53,6 +83,28 @@ class AnalyticsService:
                 )
             )
 
+        if metrics.active_products > 0 and metrics.active_offers == 0:
+            recommendations.append(
+                Recommendation(
+                    title="الاستفادة من العروض",
+                    recommendation="فكّري في إضافة عروض مناسبة للمنتجات النشطة.",
+                    reason="توجد منتجات نشطة مع عدم وجود عروض نشطة.",
+                    priority="medium",
+                    based_on_metrics=["active_products", "active_offers"],
+                )
+            )
+
+        if metrics.participating_campaigns == 0:
+            recommendations.append(
+                Recommendation(
+                    title="المشاركة في الحملات",
+                    recommendation="تابعي الحملات الموسمية وادرسي مشاركة منتجاتك فيها.",
+                    reason="لا توجد حملات مسجلة للمتجر في المؤشرات المرسلة.",
+                    priority="medium",
+                    based_on_metrics=["participating_campaigns"],
+                )
+            )
+
         if not recommendations:
             recommendations.append(
                 Recommendation(
@@ -69,8 +121,13 @@ class AnalyticsService:
             )
 
         summary = (
-            "تم إنشاء هذا الملخص من مؤشرات حقيقية أرسلها Backend "
-            "دون إضافة أرقام أو بيانات غير موجودة."
+            f"ملخص المتجر من مؤشرات Backend الحقيقية: "
+            f"{metrics.active_products} منتج نشط، "
+            f"{metrics.total_orders} إجمالي الطلبات "
+            f"({metrics.completed_orders} مكتمل، {metrics.rejected_orders} مرفوض)، "
+            f"إجمالي المبيعات بالريال السعودي: {metrics.total_order_value_sar} SAR، "
+            f"وبالريال اليمني: {metrics.total_order_value_yer} YER، "
+            f"دون جمع العملتين أو إضافة أرقام غير مُرسلة."
         )
 
         return MerchantInsightsResponse(

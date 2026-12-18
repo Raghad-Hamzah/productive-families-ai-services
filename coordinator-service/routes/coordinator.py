@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
 
@@ -11,6 +13,7 @@ from services.coordinator_service import get_coordinator_service
 
 
 coordinator_bp = Blueprint("coordinator", __name__)
+logger = logging.getLogger(__name__)
 
 
 @coordinator_bp.get("/api/v1/coordinator/health")
@@ -21,12 +24,16 @@ def health_check():
     try:
         service_name = service.check_llm()
     except Exception as exc:
+        logger.error(
+            "Coordinator health check failed; error_type=%s",
+            type(exc).__name__,
+        )
         return jsonify(
             {
                 "healthy": False,
                 "llm_ready": False,
                 "agent_ready": True,
-                "reason": str(exc),
+                "reason": "service_unavailable",
             }
         ), 503
 

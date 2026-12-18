@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 import re
 
@@ -19,6 +20,7 @@ from services.qdrant_client import get_qdrant_service
 image_search_bp = Blueprint("image_search", __name__ )
 
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def _validate_image(image_bytes: bytes) -> None:
@@ -59,10 +61,14 @@ def health_check():
 
         return jsonify(response), 200 if healthy else 503
     except Exception as exc:
+        logger.error(
+            "Image Search health check failed; error_type=%s",
+            type(exc).__name__,
+        )
         return jsonify(
             {
                 "healthy": False,
-                "reason": str(exc),
+                "reason": "service_unavailable",
             }
         ), 503
 
@@ -127,10 +133,14 @@ def delete_image(product_image_id: str):
         ), 200
 
     except Exception as exc:
+        logger.error(
+            "Image vector deletion failed; error_type=%s",
+            type(exc).__name__,
+        )
         return jsonify(
             {
                 "code": "delete_failed",
-                "message": str(exc),
+                "message": "image search service is temporarily unavailable",
                 "details": [],
             }
         ), 503
@@ -208,10 +218,14 @@ def upload_image():
             }
         ), 200
     except Exception as exc:
+        logger.error(
+            "Image indexing failed; error_type=%s",
+            type(exc).__name__,
+        )
         return jsonify(
             {
                 "code": "upload_failed",
-                "message": str(exc),
+                "message": "image indexing is temporarily unavailable",
                 "details": [],
             }
         ), 503
@@ -293,10 +307,14 @@ def search_images():
 
         return jsonify({"results": results}), 200
     except Exception as exc:
+        logger.error(
+            "Image search failed; error_type=%s",
+            type(exc).__name__,
+        )
         return jsonify(
             {
                 "code": "search_failed",
-                "message": str(exc),
+                "message": "image search service is temporarily unavailable",
                 "details": [],
             }
         ), 503

@@ -31,6 +31,7 @@
     environment:
       QDRANT_URL: http://qdrant:6333
       QDRANT_COLLECTION: product_images
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     depends_on:
       qdrant:
         condition: service_healthy
@@ -54,6 +55,8 @@
     restart: unless-stopped
     ports:
       - "5001:5001"
+    environment:
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     healthcheck:
       test:
         [
@@ -80,6 +83,7 @@
     environment:
       LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
       LLM_MODEL_NAME: ${LLM_MODEL_NAME:-gemini-2.5-flash}
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     depends_on:
       image-search:
         condition: service_healthy
