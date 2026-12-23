@@ -434,13 +434,19 @@ class HybridPlannerService:
                 )
             if best_slot is None:
                 unlocked_slots = [s for s in slots if s.slot_key not in locked_slot_assignments]
-                if unlocked_slots:
-                    best_slot = max(
-                        unlocked_slots,
-                        key=lambda s: self._slot_relevance(s, cand, all_query_terms),
-                    )
+                scored_slots = [
+                    (self._slot_relevance(s, cand, set()), s) for s in unlocked_slots
+                ]
+                scored_slots = [(rel, s) for rel, s in scored_slots if rel > 0.0]
+                if scored_slots:
+                    best_slot = max(scored_slots, key=lambda pair: pair[0])[1]
                 else:
-                    pinned_key = hinted_key or f"locked_{pid}"
+                    existing_keys = {s.slot_key for s in slots}
+                    pinned_key = (
+                        hinted_key
+                        if hinted_key and hinted_key not in existing_keys
+                        else f"locked_{pid}"
+                    )
                     best_slot = SlotDefinition(
                         slot_key=pinned_key,
                         slot_label=cand.category_name,
