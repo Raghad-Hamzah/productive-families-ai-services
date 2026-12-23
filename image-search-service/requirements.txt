@@ -7,3 +7,10 @@ Pillow==11.0.0
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.5.1+cpu
 torchvision==0.20.1+cpu
+open-clip-torch==2.32.0
+timm==1.0.32
+ftfy==6.3.1
+wcwidth==0.9.6
+regex==2026.12.19
+safetensors==0.8.0
+huggingface-hub==0.36.2

@@ -4,7 +4,7 @@
 
 ## الخدمات
 
-- **Image Search Service:** استخراج متجهات الصور باستخدام EfficientNet-B0 والبحث عن الصور المتشابهة عبر Qdrant.
+- **Image Search Service:** استخراج متجهات الصور باستخدام النموذج الهجين `CLIP-ViT-B-16+ConvNeXt-Tiny` (ببعد `1280` ومعالجة محايدة للألوان) والبحث عن الصور المتشابهة عبر Qdrant.
 - **Analytics Service:** تحليل مؤشرات المتجر وإرجاع توصيات حتمية مبنية على بيانات Backend مع فصل `SAR` و`YER`.
 - **Coordinator Service:** استخراج متطلبات المستخدم وترشيح المنتجات من `candidate_products` عبر Gemini مع حماية ضد حقن الأوامر ومنع الهلوسة ووضع احتياطي آمن.
 - **Qdrant:** تخزين متجهات صور المنتجات والبحث فيها.
@@ -82,7 +82,7 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps -e RUN_INTEGRATION_T
 
 ## Image Search Service
 
-تعمل الخدمة على المنفذ `5000`. وتستخدم EfficientNet-B0 لاستخراج المتجهات، ثم تخزنها في مجموعة `product_images` داخل Qdrant.
+تعمل الخدمة على المنفذ `5000`. وتستخدم دمج `CLIP ViT-B-16` (`512`) و`ConvNeXt-Tiny` (`768`) لإنتاج متجهات موحدة الطول ببعد `1280` وتخزينها في مجموعة `product_images` داخل Qdrant.
 
 المسارات الرئيسية:
 
@@ -98,7 +98,7 @@ DELETE /api/v1/image-search/images/{product_image_id}
 | الحقل | الوصف |
 |---|---|
 | `top_k` | عدد النتائج من `1` إلى `20`، والافتراضي `5`. |
-| `score_threshold` | حد اختياري للدرجة من `0.0` إلى `1.0`. إذا لم يُرسل، لا يُمرّر حد درجة إلى Qdrant. |
+| `score_threshold` | حد اختياري للدرجة من `0.0` إلى `1.0`. عند غيابه تُطبَّق العتبة الافتراضية `DEFAULT_SCORE_THRESHOLD` (`0.52`). |
 
 تتصل الخدمة بـQdrant داخليًا عبر `http://qdrant:6333` بمهلة `IMAGE_SEARCH_TIMEOUT` (`30` ثانية).
 
@@ -136,12 +136,12 @@ POST /api/v1/coordinator/respond
 
 ## الحالة الحالية
 
-اكتملت أعمال الإصدار `v0.4` على الفرع `feat/v04-ai-services-hardening` (ضمن **PR #14** المفتوح أمام `main` وآخر commit برمجي `870db0d`).
+تم دمج `v0.4` في `main` (`PR #14`)، ونُفّذت ترقية دقة البحث بالصورة على فرع `feat/upgrade-image-search-model` (النموذج الهجين `CLIP-ViT-B-16+ConvNeXt-Tiny` + `DEFAULT_SCORE_THRESHOLD=0.52`).
 
 اجتازت الاختبارات التالية داخل Docker:
 
 ```text
-Image Search: 33 passed, 1 skipped
+Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 25 passed
 Coordinator: 43 passed, 1 warning

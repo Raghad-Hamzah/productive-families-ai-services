@@ -1,6 +1,6 @@
 # Image Search Service
 
-خدمة البحث عن صور المنتجات باستخدام EfficientNet-B0 وQdrant.
+خدمة البحث عن صور المنتجات باستخدام النموذج الهجين `CLIP-ViT-B-16+ConvNeXt-Tiny` (ببعد `1280` مع معالجة محايدة للألوان) وQdrant.
 
 ## التشغيل
 
@@ -59,9 +59,9 @@ GET /api/v1/image-search/health
 | الحقل | المجال | الافتراضي |
 |---|---:|---:|
 | `top_k` | عدد صحيح من `1` إلى `20` | `5` |
-| `score_threshold` | عدد من `0.0` إلى `1.0` | غير محدد |
+| `score_threshold` | عدد من `0.0` إلى `1.0` | `0.52` (عبر `DEFAULT_SCORE_THRESHOLD`) |
 
-`score_threshold` اختياري. عند غيابه لا يمرر المسار حدًا للدرجة إلى Qdrant، حفاظًا على التوافق مع الطلبات الحالية.
+`score_threshold` اختياري. عند غيابه تُستخدم العتبة الافتراضية `DEFAULT_SCORE_THRESHOLD` (`0.52`) لتصفية النتائج الضعيفة، ويمكن لأي طلب تمرير قيمة صريحة (بما فيها `0.0`) أو تعطيل الافتراضي بتفريغ `DEFAULT_SCORE_THRESHOLD`.
 
 يعيد البحث نتيجة بالشكل التالي:
 
@@ -97,10 +97,10 @@ DELETE /api/v1/image-search/images/{product_image_id}
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python image-search -m pytest tests -q
 ```
 
-نتيجة الإصدار `v0.3`:
+النتيجة الحالية:
 
 ```text
-28 passed, 1 skipped
+34 passed, 1 skipped
 ```
 
 يُتخطى ملف اختبار التكامل عند عدم تفعيل `RUN_INTEGRATION_TESTS=1`.
@@ -111,7 +111,7 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python 
 docker compose -f docker-compose.dev.yml run --rm --no-deps -e RUN_INTEGRATION_TESTS=1 --entrypoint python image-search -m pytest tests/test_image_search_integration.py -q
 ```
 
-نتيجة اختبار التكامل في `v0.3`:
+نتيجة اختبار التكامل:
 
 ```text
 6 passed
@@ -124,7 +124,10 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps -e RUN_INTEGRATION_T
 ```text
 QDRANT_URL
 QDRANT_COLLECTION
+EMBEDDING_MODEL_NAME
+DEFAULT_SCORE_THRESHOLD
 IMAGE_SEARCH_TIMEOUT
+AI_INTERNAL_TOKEN
 ```
 
 تستخدم الخدمة حاليًا مهلة Qdrant مقدارها `30` ثانية. لا تضعي ملفات `.env` أو أسرارًا فعلية ضمن Git.
@@ -133,4 +136,4 @@ IMAGE_SEARCH_TIMEOUT
 
 الحد الأقصى لحجم الصورة داخل الخدمة `10MB`. يفرض Django Backend حد المشروع `5MB` قبل إرسال الصورة إلى خدمة البحث.
 
-تعتمد الخدمة على متجهات بحجم `1280` ناتجة من EfficientNet-B0، وتخزنها في مجموعة `product_images`.
+تعتمد الخدمة على متجهات موحدة الطول بحجم `1280` ناتجة من دمج `CLIP ViT-B-16` (`512`) و`ConvNeXt-Tiny` (`768`) مع تمثيلات متعددة الزوايا ومحايدة للألوان، وتخزنها في مجموعة `product_images`.

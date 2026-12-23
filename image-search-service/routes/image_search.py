@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from qdrant_client.http import models
 from qdrant_client.http.models import PointStruct
 
+from config import EMBEDDING_MODEL_NAME, get_default_score_threshold
 from schemas.image_search import SearchOptions
 from services.embedding_service import get_embedding_service
 from services.qdrant_client import get_qdrant_service
@@ -55,7 +56,7 @@ def health_check():
         response = {
             "healthy": healthy,
             "qdrant": qdrant_ready,
-            "embedding_model": "EfficientNet-B0",
+            "embedding_model": EMBEDDING_MODEL_NAME,
             "embedding_dimension": embedding.dimension,
         }
 
@@ -290,8 +291,13 @@ def search_images():
              "limit": options.top_k,
              "with_payload": True,
         }
-        if options.score_threshold is not None:
-              query_kwargs["score_threshold"] = options.score_threshold
+        effective_threshold = (
+            options.score_threshold
+            if options.score_threshold is not None
+            else get_default_score_threshold()
+        )
+        if effective_threshold is not None:
+            query_kwargs["score_threshold"] = effective_threshold
 
         response = qdrant.client.query_points(**query_kwargs)
 
