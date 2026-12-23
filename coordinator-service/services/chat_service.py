@@ -404,6 +404,9 @@ class CoordinatorChatService:
                 clear_locks=gemini_turn.clear_locks,
             )
 
+            has_existing_plan = bool(
+                request.context and request.context.current_plan_items
+            )
             has_valid_budget_currency = (
                 merged.budget is not None
                 and merged.budget > 0
@@ -414,12 +417,42 @@ class CoordinatorChatService:
                 or merged.preferences
                 or gemini_turn.plan_slots
                 or has_refinement
-                or (request.context and request.context.current_plan_items)
             )
-            should_plan = has_valid_budget_currency and (
-                gemini_turn.action == "plan"
-                or (has_subject and not self._is_greeting_message(request.message))
+            base_loc = request.context.target_location if request.context else None
+            plan_inputs_changed = bool(
+                refined_extracted.wants_reset_occasion
+                or (
+                    refined_extracted.budget is not None
+                    and (request.context is None or refined_extracted.budget != request.context.budget)
+                )
+                or (
+                    refined_extracted.currency is not None
+                    and (request.context is None or refined_extracted.currency != request.context.currency)
+                )
+                or (
+                    refined_extracted.occasion is not None
+                    and (request.context is None or refined_extracted.occasion != request.context.occasion)
+                )
+                or (
+                    refined_extracted.governorate_name is not None
+                    and (base_loc is None or refined_extracted.governorate_name != base_loc.governorate_name)
+                )
+                or (
+                    refined_extracted.district_name is not None
+                    and (base_loc is None or refined_extracted.district_name != base_loc.district_name)
+                )
             )
+            if has_existing_plan:
+                should_plan = has_valid_budget_currency and (
+                    gemini_turn.action == "plan"
+                    or has_refinement
+                    or plan_inputs_changed
+                )
+            else:
+                should_plan = has_valid_budget_currency and (
+                    gemini_turn.action == "plan"
+                    or (has_subject and not self._is_greeting_message(request.message))
+                )
 
             if should_plan:
                 precomputed = None
@@ -459,7 +492,7 @@ class CoordinatorChatService:
                 plan=None,
                 suggested_replies=self._sanitize_suggested_replies(
                     gemini_turn.suggested_replies,
-                    has_plan=False,
+                    has_plan=has_existing_plan,
                 ),
                 source="gemini",
             )

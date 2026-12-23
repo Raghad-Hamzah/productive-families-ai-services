@@ -179,7 +179,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`69 passed`) عقود المحادثة التفاعلية وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
+تغطي الاختبارات (`70 passed`) عقود المحادثة التفاعلية وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
 
 ## الأعمال المؤجلة (`v0.5`)
 

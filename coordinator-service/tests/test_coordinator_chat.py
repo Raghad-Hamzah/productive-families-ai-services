@@ -631,3 +631,42 @@ def test_chat_refine_plan_supports_lock_single_store_cheaper_and_remove_slot(
     assert 103 in remove_data["extracted_context"]["excluded_product_ids"]
     assert 103 not in {item["product_id"] for item in remove_data["plan"]["selected_items"]}
     assert 2 <= len(remove_data["suggested_replies"]) <= 4
+
+
+def test_chat_question_with_existing_plan_answers_without_forcing_replan(
+    client, monkeypatch
+):
+    question_turn = gemini_module.GeminiChatTurnOutput(
+        action="chat",
+        reply="بالتأكيد! التوصيل داخل السبعين يتم عادةً في نفس اليوم حسب جاهزية المتجر، والدفع متاح عند الاستلام أو بالتحويل.",
+        extracted_context=ChatExtractedContext(),
+        suggested_replies=["جمّعها من متجر واحد", "غيّر الحلويات"],
+    )
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: question_turn,
+    )
+
+    res = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "كم يستغرق التوصيل وهل الدفع عند الاستلام؟",
+            "context": {
+                "occasion": "خطوبة",
+                "budget": "30000",
+                "currency": "YER",
+                "current_plan_items": [
+                    {"slot_key": "sweets", "product_id": 101, "category_id": 1},
+                    {"slot_key": "flowers_decor", "product_id": 102, "category_id": 2},
+                ],
+            },
+            "candidates": sample_candidates(),
+        },
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["action"] == "chat"
+    assert data["plan"] is None
+    assert data["source"] == "gemini"
+    assert "التوصيل" in data["reply"]
