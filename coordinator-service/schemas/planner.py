@@ -82,6 +82,19 @@ class PlannerCandidate(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+class CurrentPlanItemInput(BaseModel):
+    """عنصر موجود حاليًا في الباقة لدعم التعديل والتثبيت بالمحادثة."""
+
+    slot_key: str = Field(min_length=1, max_length=100)
+    product_id: int = Field(gt=0)
+    category_id: int | None = Field(default=None, gt=0)
+
+    @field_validator("slot_key", mode="before")
+    @classmethod
+    def strip_slot_key(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
 class CoordinatorPlanRequest(BaseModel):
     """طلب تخطيط باقة مناسبة متكاملة من المنسق الذكي."""
 
@@ -93,6 +106,12 @@ class CoordinatorPlanRequest(BaseModel):
     preferences: list[str] = Field(default_factory=list)
     active_categories: list[ActiveCategoryInput] = Field(default_factory=list)
     candidates: list[PlannerCandidate] = Field(default_factory=list)
+    locked_product_ids: list[int] = Field(default_factory=list)
+    excluded_product_ids: list[int] = Field(default_factory=list)
+    removed_slot_keys: list[str] = Field(default_factory=list)
+    current_plan_items: list[CurrentPlanItemInput] = Field(default_factory=list)
+    single_store_preferred: bool = False
+    price_mode: Literal["balanced", "cheaper", "premium"] = "balanced"
 
     @field_validator("occasion", "message", mode="before")
     @classmethod
@@ -195,6 +214,10 @@ class ChatAccumulatedContext(BaseModel):
     target_location: TargetLocation | None = None
     preferences: list[str] = Field(default_factory=list)
     excluded_product_ids: list[int] = Field(default_factory=list)
+    locked_product_ids: list[int] = Field(default_factory=list)
+    current_plan_items: list[CurrentPlanItemInput] = Field(default_factory=list)
+    single_store_preferred: bool = False
+    price_mode: Literal["balanced", "cheaper", "premium"] = "balanced"
 
     @field_validator("occasion", mode="before")
     @classmethod
@@ -213,6 +236,26 @@ class ChatAccumulatedContext(BaseModel):
             return [str(item).strip() for item in value if str(item).strip()]
         return value
 
+    @field_validator(
+        "excluded_product_ids",
+        "locked_product_ids",
+        "current_plan_items",
+        mode="before",
+    )
+    @classmethod
+    def default_empty_lists(cls, value: object) -> object:
+        return [] if value is None else value
+
+    @field_validator("single_store_preferred", mode="before")
+    @classmethod
+    def default_single_store(cls, value: object) -> object:
+        return False if value is None else value
+
+    @field_validator("price_mode", mode="before")
+    @classmethod
+    def default_price_mode(cls, value: object) -> object:
+        return "balanced" if value is None else value
+
 
 class ChatExtractedContext(BaseModel):
     """القيم المستخلصة من رسالة العميل لحفظها وتمريرها في الأدوار التالية."""
@@ -224,6 +267,10 @@ class ChatExtractedContext(BaseModel):
     governorate_name: str | None = None
     district_name: str | None = None
     wants_reset_occasion: bool = False
+    locked_product_ids: list[int] = Field(default_factory=list)
+    excluded_product_ids: list[int] = Field(default_factory=list)
+    single_store_preferred: bool = False
+    price_mode: Literal["balanced", "cheaper", "premium"] = "balanced"
 
     @field_validator("occasion", "governorate_name", "district_name", mode="before")
     @classmethod
@@ -241,6 +288,21 @@ class ChatExtractedContext(BaseModel):
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
         return value
+
+    @field_validator("locked_product_ids", "excluded_product_ids", mode="before")
+    @classmethod
+    def default_extracted_lists(cls, value: object) -> object:
+        return [] if value is None else value
+
+    @field_validator("single_store_preferred", mode="before")
+    @classmethod
+    def default_extracted_single_store(cls, value: object) -> object:
+        return False if value is None else value
+
+    @field_validator("price_mode", mode="before")
+    @classmethod
+    def default_extracted_price_mode(cls, value: object) -> object:
+        return "balanced" if value is None else value
 
 
 class CoordinatorChatRequest(BaseModel):
@@ -265,4 +327,5 @@ class CoordinatorChatResponse(BaseModel):
     reply: str
     extracted_context: ChatExtractedContext
     plan: CoordinatorPlanResponse | None = None
+    suggested_replies: list[str] = Field(default_factory=list, max_length=4)
     source: Literal["gemini", "fallback"] = "gemini"

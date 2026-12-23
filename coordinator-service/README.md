@@ -61,7 +61,7 @@ GET /api/v1/coordinator/health
 ### مدخلات الطلب
 - `message`: رسالة العميل الحالية كما هي (لا يشترط وجود `budget` أو `occasion`).
 - `history`: آخر رسائل المحادثة (`[{"role": "user" | "assistant", "content": "..."}]`).
-- `context` *(اختياري)*: السياق المجمّع (`occasion`, `budget`, `currency`, `target_location`, `preferences`, `excluded_product_ids`).
+- `context` *(اختياري)*: السياق المجمّع (`occasion`, `budget`, `currency`, `target_location`, `preferences`, `excluded_product_ids`, `locked_product_ids`, `current_plan_items`, `single_store_preferred`, `price_mode`).
 - `active_categories` و`candidates`: التصنيفات الفعالة وقائمة المنتجات المرشحة الحقيقية من Backend.
 
 ### مخرجات الاستجابة (`200 OK`)
@@ -76,20 +76,28 @@ GET /api/v1/coordinator/health
     "preferences": ["ورد"],
     "governorate_name": null,
     "district_name": null,
-    "wants_reset_occasion": false
+    "wants_reset_occasion": false,
+    "locked_product_ids": [],
+    "excluded_product_ids": [],
+    "single_store_preferred": false,
+    "price_mode": "balanced"
   },
   "plan": null,
+  "suggested_replies": [
+    "أبغى هدية بميزانية 15 ألف ريال يمني",
+    "عندي خطوبة بميزانية 30 ألف ريال يمني"
+  ],
   "source": "gemini"
 }
 ```
-- في حالة التحية أو الاستفسار أو النقاش التدريجي: `action = "chat"` و`plan = null` مع رد طبيعي من Gemini (`source = "gemini"`).
-- عند وضوح المناسبة/الطلب + الميزانية والعملة (`SAR` أو `YER`): يستدعي تلقائيًا محرك التخطيط على `candidates` الحقيقية ويعيد `action = "plan"` وبداخله كائن `plan` الكامل.
+- في حالة التحية أو الاستفسار أو النقاش التدريجي: `action = "chat"` و`plan = null` مع رد طبيعي من Gemini (`source = "gemini"`) وأزرار `suggested_replies` ذكية (`2` إلى `4`).
+- عند وضوح المناسبة/الطلب + الميزانية والعملة (`SAR` أو `YER`) أو عند إرسال طلب تعديل (`refine_plan` مثل «ثبّت الكيك وبدّل الباقي»، «اجعلها من متجر واحد»، «اجعل الباقة أرخص»، «احذف البخور»): ينتقل فورًا إلى `action = "plan"` وبداخله كائن `plan` المعدّل.
 - يتراجع إلى `source = "fallback"` فقط عند تعذر الاتصال بـ Gemini مع بقاء الحماية ضد حقن الأوامر وتسريب الأسرار والهلوسة.
 
 ## المرحلة الأولى: تخطيط المناسبة والاستبدال الذكي (`plan` / `swap`)
 
 ### 1. تخطيط باقة المناسبة (`POST /api/v1/coordinator/plan`)
-- يستقبل `occasion` و`message` و`budget` و`currency` (`SAR`/`YER`) و`target_location` (`governorate_id`, `district_id`, `latitude`, `longitude`) و`preferences` و`active_categories` و`candidates`.
+- يستقبل `occasion` و`message` و`budget` و`currency` (`SAR`/`YER`) و`target_location` (`governorate_id`, `district_id`, `latitude`, `longitude`) و`preferences` و`active_categories` و`candidates` بالإضافة إلى معاملات التخصيص الاختيارية: `locked_product_ids`, `excluded_product_ids`, `removed_slot_keys`, `current_plan_items`, `single_store_preferred`, `price_mode` (`"balanced"` | `"cheaper"` | `"premium"`).
 - يستخدم طبقة فهم هجينة عبر `Gemini` (`with_structured_output` بمهلة قصيرة) لتحويل الوصف الحر إلى خانات ديناميكية متوافقة مع `active_categories` ومرادفات باللهجة اليمنية والسعودية وملخص ترحيبي طبيعي (`planning_mode: "hybrid-gemini+solver"`), ويتراجع تلقائيًا عند تعذر النموذج إلى المحرك الخوارزمي المرن مع مطابقة جزئية وتشابه أحرف (`planning_mode: "constraint-solver-fallback"`).
 - يحترم طلبات العناصر المحددة (مثل «أريد قهوة ومكسرات» أو «فستان كروشيه») دون فرض خانات هدايا قسرية، بينما يفكّك المناسبات العامة إلى 2–4 خانات متكاملة.
 - يحل مسألة التحسين متعدد الأهداف مع التزام صارم بأن `sum(effective_price) <= budget`، وتفضيل التكتل المكاني وتقليل المسافة البينية بين المتاجر المختارة (`same_district` > `same_governorate` > `other` + `Haversine`) مع الاستفادة من العروض النشطة.
@@ -171,7 +179,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`66 passed`) عقود المحادثة التفاعلية الكاملة (`/chat`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
+تغطي الاختبارات (`69 passed`) عقود المحادثة التفاعلية وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
 
 ## الأعمال المؤجلة (`v0.5`)
 

@@ -914,3 +914,153 @@ def test_welcome_summary_rejects_fabricated_numbers_or_currency_prices(client, m
     assert data["planning_mode"] == "hybrid-gemini+solver"
     assert "999" not in data["summary"]
     assert "7000" in data["summary"]
+
+
+def test_plan_respects_locked_product_ids_and_single_store_preferred(client):
+    candidates = [
+        # Store 70: Cake + Flowers + Fragrance (slightly lower individual rating, but all in ONE store!)
+        make_candidate(
+            970,
+            "كيكة مناسبات متجر موحد",
+            1,
+            "حلويات ومخبوزات",
+            70,
+            "بيت الباقة المتكاملة",
+            "8000.00",
+            likes_count=5,
+        ),
+        make_candidate(
+            971,
+            "باقة ورد متجر موحد",
+            2,
+            "هدايا وتغليف",
+            70,
+            "بيت الباقة المتكاملة",
+            "6000.00",
+            description="باقة ورد وتنسيق زهور",
+            likes_count=5,
+        ),
+        make_candidate(
+            972,
+            "بخور عدني متجر موحد",
+            3,
+            "العناية والجمال",
+            70,
+            "بيت الباقة المتكاملة",
+            "5000.00",
+            likes_count=5,
+        ),
+        # Rival higher-liked cake & flowers scattered across Stores 71 and 72
+        make_candidate(
+            973,
+            "كيكة منافسة منفصلة",
+            1,
+            "حلويات ومخبوزات",
+            71,
+            "مخبز مستقل",
+            "8000.00",
+            likes_count=20,
+            has_active_offer=True,
+            original_price="9500.00",
+        ),
+        make_candidate(
+            974,
+            "باقة ورد منافسة منفصلة",
+            2,
+            "هدايا وتغليف",
+            72,
+            "محل زهور مستقل",
+            "6000.00",
+            description="باقة ورد طبيعي",
+            likes_count=20,
+            has_active_offer=True,
+            original_price="7000.00",
+        ),
+    ]
+
+    single_store_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "خطوبة",
+            "message": "تنسيق خطوبة من متجر واحد",
+            "budget": "25000.00",
+            "currency": "YER",
+            "single_store_preferred": True,
+            "candidates": candidates,
+        },
+    )
+    assert single_store_res.status_code == 200
+    selected_ids = {item["product_id"] for item in single_store_res.get_json()["selected_items"]}
+    assert {970, 971, 972}.issubset(selected_ids)
+
+    locked_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "خطوبة",
+            "message": "تنسيق خطوبة مع تثبيت الكيكة",
+            "budget": "25000.00",
+            "currency": "YER",
+            "locked_product_ids": [970],
+            "excluded_product_ids": [971, 972],
+            "candidates": candidates,
+        },
+    )
+    assert locked_res.status_code == 200
+    locked_selected = {item["product_id"] for item in locked_res.get_json()["selected_items"]}
+    assert 970 in locked_selected
+    assert 971 not in locked_selected
+
+
+def test_plan_supports_cheaper_and_premium_price_modes_and_never_returns_empty_easily(client):
+    candidates = [
+        make_candidate(980, "كيكة اقتصادية", 1, "حلويات ومخبوزات", 80, "متجر التوفير", "4000.00", likes_count=4),
+        make_candidate(981, "كيكة ملكية فاخرة", 1, "حلويات ومخبوزات", 81, "متجر الفخامة", "14000.00", likes_count=30),
+        make_candidate(982, "باقة ورد اقتصادية", 2, "هدايا وتغليف", 80, "متجر التوفير", "3500.00", description="ورد وتغليف", likes_count=4),
+        make_candidate(983, "باقة ورد ملكية", 2, "هدايا وتغليف", 81, "متجر الفخامة", "11000.00", description="ورد وتغليف فاخر", likes_count=30),
+    ]
+
+    cheaper_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "عيد ميلاد",
+            "message": "تنسيق عيد ميلاد أرخص",
+            "budget": "30000.00",
+            "currency": "YER",
+            "price_mode": "cheaper",
+            "candidates": candidates,
+        },
+    )
+    assert cheaper_res.status_code == 200
+    cheaper_ids = {item["product_id"] for item in cheaper_res.get_json()["selected_items"]}
+    assert {980, 982}.issubset(cheaper_ids)
+
+    premium_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "عيد ميلاد",
+            "message": "تنسيق عيد ميلاد أفخم",
+            "budget": "30000.00",
+            "currency": "YER",
+            "price_mode": "premium",
+            "candidates": candidates,
+        },
+    )
+    assert premium_res.status_code == 200
+    premium_ids = {item["product_id"] for item in premium_res.get_json()["selected_items"]}
+    assert {981, 983}.issubset(premium_ids)
+
+    # Tight budget with an unrelated keyword must still propose an affordable candidate rather than returning []
+    tight_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "مناسبة خاصة",
+            "message": "أريد تنسيق مناسبة خاصة مميزة",
+            "budget": "5000.00",
+            "currency": "YER",
+            "candidates": candidates,
+        },
+    )
+    assert tight_res.status_code == 200
+    tight_selected = tight_res.get_json()["selected_items"]
+    assert len(tight_selected) >= 1
+    assert tight_selected[0]["product_id"] in {980, 982}
