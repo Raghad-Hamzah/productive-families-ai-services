@@ -82,7 +82,7 @@
         required: false
     environment:
       LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
-      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-gemini-2.5-flash}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-gemini-flash-lite-latest}
       AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     depends_on:
       image-search:

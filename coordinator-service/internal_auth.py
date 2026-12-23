@@ -2,16 +2,25 @@ from __future__ import annotations
 
 import hmac
 import os
+from collections.abc import Iterable
 
 from flask import Flask, jsonify, request
 
 
-def register_internal_auth(app: Flask, health_path: str) -> None:
+def register_internal_auth(
+    app: Flask,
+    health_path: str | Iterable[str],
+) -> None:
     """Protect service routes when an internal token is configured."""
+    exempt_paths = (
+        {health_path}
+        if isinstance(health_path, str)
+        else set(health_path)
+    )
 
     @app.before_request
     def require_internal_service_key():
-        if request.path == health_path:
+        if request.path in exempt_paths:
             return None
 
         expected = os.getenv("AI_INTERNAL_TOKEN", "").strip()
