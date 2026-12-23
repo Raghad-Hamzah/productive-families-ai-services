@@ -464,3 +464,209 @@ def test_chat_execute_plan_merges_last_two_user_history_messages(client, monkeyp
     data = res.get_json()
     assert data["action"] == "plan"
     assert [item["product_id"] for item in data["plan"]["selected_items"]] == [201]
+    assert 2 <= len(data["suggested_replies"]) <= 4
+
+
+def test_chat_refine_plan_supports_lock_single_store_cheaper_and_remove_slot(
+    client, monkeypatch
+):
+    candidates = sample_candidates() + [
+        {
+            "product_id": 104,
+            "name": "بقلاوة بالفستق",
+            "description": "حلويات خطوبة فاخرة",
+            "category_id": 1,
+            "category_name": "الحلويات والمخبوزات",
+            "store_id": 2,
+            "store_name": "حديقة الياسمين",
+            "store_district_id": 3,
+            "store_district_name": "السبعين",
+            "store_governorate_id": 2,
+            "store_governorate_name": "صنعاء",
+            "original_price": "5000.00",
+            "effective_price": "5000.00",
+            "currency": "YER",
+            "quantity": 10,
+            "has_active_offer": False,
+            "likes_count": 6,
+            "is_verified_store": True,
+        },
+        {
+            "product_id": 105,
+            "name": "بخور عدني من الياسمين",
+            "description": "بخور وعود للمناسبات",
+            "category_id": 3,
+            "category_name": "العناية والجمال",
+            "store_id": 2,
+            "store_name": "حديقة الياسمين",
+            "store_district_id": 3,
+            "store_district_name": "السبعين",
+            "store_governorate_id": 2,
+            "store_governorate_name": "صنعاء",
+            "original_price": "4500.00",
+            "effective_price": "4500.00",
+            "currency": "YER",
+            "quantity": 10,
+            "has_active_offer": False,
+            "likes_count": 5,
+            "is_verified_store": True,
+        },
+    ]
+
+    # 1. Lock cake (101) & swap rest + return smart post-plan suggested_replies
+    lock_turn = gemini_module.GeminiChatTurnOutput(
+        action="plan",
+        reply="تم تثبيت الكيكة وتحديث باقي العناصر بناءً على طلبك!",
+        extracted_context=ChatExtractedContext(
+            occasion="خطوبة",
+            budget=Decimal("30000"),
+            currency="YER",
+            locked_product_ids=[101],
+            excluded_product_ids=[102, 103],
+        ),
+        plan_slots=[
+            gemini_module.GeminiPlanSlot(slot_key="sweets", slot_label="حلويات وكيك", keywords=["كيك", "بقلاوه"], category_hints=["حلويات"]),
+            gemini_module.GeminiPlanSlot(slot_key="fragrance", slot_label="بخور وعطور", keywords=["بخور", "عطر", "عود"], category_hints=["عنايه"]),
+        ],
+        suggested_replies=["جمّعها من متجر واحد", "اجعل الباقة أرخص", "احذف البخور"],
+    )
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: lock_turn,
+    )
+    res_lock = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "ثبّت الكيك وبدّل الباقي",
+            "context": {
+                "occasion": "خطوبة",
+                "budget": "30000",
+                "currency": "YER",
+                "current_plan_items": [
+                    {"slot_key": "sweets", "product_id": 101, "category_id": 1},
+                    {"slot_key": "flowers_decor", "product_id": 102, "category_id": 2},
+                    {"slot_key": "fragrance", "product_id": 103, "category_id": 3},
+                ],
+            },
+            "candidates": candidates,
+        },
+    )
+    assert res_lock.status_code == 200
+    lock_data = res_lock.get_json()
+    assert lock_data["action"] == "plan"
+    assert lock_data["extracted_context"]["locked_product_ids"] == [101]
+    assert 101 in {item["product_id"] for item in lock_data["plan"]["selected_items"]}
+    assert 102 not in {item["product_id"] for item in lock_data["plan"]["selected_items"]}
+    assert 103 not in {item["product_id"] for item in lock_data["plan"]["selected_items"]}
+    assert "جمّعها من متجر واحد" in lock_data["suggested_replies"]
+
+    # 2. Single store preference ("اجعلها من متجر واحد") + cheaper price mode
+    store_turn = gemini_module.GeminiChatTurnOutput(
+        action="plan",
+        reply="جمّعت لكِ الباقة من متجر واحد وبأفضل سعر ممكن!",
+        extracted_context=ChatExtractedContext(
+            occasion="خطوبة",
+            budget=Decimal("30000"),
+            currency="YER",
+            single_store_preferred=True,
+            price_mode="cheaper",
+        ),
+        plan_slots=[
+            gemini_module.GeminiPlanSlot(slot_key="sweets", slot_label="حلويات", keywords=["بقلاوه", "كيك"], category_hints=["حلويات"]),
+            gemini_module.GeminiPlanSlot(slot_key="flowers_decor", slot_label="ورود", keywords=["ورد", "باقه"], category_hints=["زهور"]),
+            gemini_module.GeminiPlanSlot(slot_key="fragrance", slot_label="بخور", keywords=["بخور", "عطر"], category_hints=["عنايه"]),
+        ],
+        suggested_replies=["اجعلها أفخم", "أضف صنف ضيافة"],
+    )
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: store_turn,
+    )
+    res_single = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "اجعلها من متجر واحد وبسعر أرخص",
+            "context": {
+                "occasion": "خطوبة",
+                "budget": "30000",
+                "currency": "YER",
+            },
+            "candidates": candidates,
+        },
+    )
+    assert res_single.status_code == 200
+    single_data = res_single.get_json()
+    assert single_data["extracted_context"]["single_store_preferred"] is True
+    assert single_data["extracted_context"]["price_mode"] == "cheaper"
+    assert {item["product_id"] for item in single_data["plan"]["selected_items"]} == {104, 102, 105}
+
+    # 3. Fallback deterministic remove ("احذف البخور") without Gemini
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: None,
+    )
+    res_remove = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "احذف البخور",
+            "context": {
+                "occasion": "خطوبة",
+                "budget": "30000",
+                "currency": "YER",
+                "current_plan_items": [
+                    {"slot_key": "sweets", "product_id": 101, "category_id": 1},
+                    {"slot_key": "flowers_decor", "product_id": 102, "category_id": 2},
+                    {"slot_key": "fragrance", "product_id": 103, "category_id": 3},
+                ],
+            },
+            "candidates": candidates,
+        },
+    )
+    assert res_remove.status_code == 200
+    remove_data = res_remove.get_json()
+    assert remove_data["action"] == "plan"
+    assert 103 in remove_data["extracted_context"]["excluded_product_ids"]
+    assert 103 not in {item["product_id"] for item in remove_data["plan"]["selected_items"]}
+    assert 2 <= len(remove_data["suggested_replies"]) <= 4
+
+
+def test_chat_question_with_existing_plan_answers_without_forcing_replan(
+    client, monkeypatch
+):
+    question_turn = gemini_module.GeminiChatTurnOutput(
+        action="chat",
+        reply="بالتأكيد! التوصيل داخل السبعين يتم عادةً في نفس اليوم حسب جاهزية المتجر، والدفع متاح عند الاستلام أو بالتحويل.",
+        extracted_context=ChatExtractedContext(),
+        suggested_replies=["جمّعها من متجر واحد", "غيّر الحلويات"],
+    )
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: question_turn,
+    )
+
+    res = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "كم يستغرق التوصيل وهل الدفع عند الاستلام؟",
+            "context": {
+                "occasion": "خطوبة",
+                "budget": "30000",
+                "currency": "YER",
+                "current_plan_items": [
+                    {"slot_key": "sweets", "product_id": 101, "category_id": 1},
+                    {"slot_key": "flowers_decor", "product_id": 102, "category_id": 2},
+                ],
+            },
+            "candidates": sample_candidates(),
+        },
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["action"] == "chat"
+    assert data["plan"] is None
+    assert data["source"] == "gemini"
+    assert "التوصيل" in data["reply"]

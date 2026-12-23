@@ -382,15 +382,22 @@ class HybridPlannerService:
                 candidates=request.candidates,
             )
 
+        removed_keys = {k.strip().lower() for k in request.removed_slot_keys if k.strip()}
+        if removed_keys and len(slots) > 1:
+            remaining_slots = [s for s in slots if s.slot_key.lower() not in removed_keys]
+            if remaining_slots:
+                slots = remaining_slots
+
+        excluded_set = set(request.excluded_product_ids) - set(request.locked_product_ids)
         eligible_candidates = [
             item
             for item in request.candidates
             if item.currency == request.currency
             and item.quantity > 0
             and item.effective_price <= request.budget
+            and item.product_id not in excluded_set
         ]
 
-        slot_pools: list[tuple[SlotDefinition, list[tuple[PlannerCandidate, float, str, str]]]] = []
         all_query_terms = self._extract_query_terms(
             resolved_occasion,
             request.message,
@@ -398,9 +405,96 @@ class HybridPlannerService:
             extra_terms=extra_terms,
         )
 
+        # Pin valid locked_product_ids into their best matching slot so refinement never drops them
+        current_slot_hint = {
+            item.product_id: item.slot_key for item in request.current_plan_items
+        }
+        eligible_by_id = {c.product_id: c for c in eligible_candidates}
+        locked_slot_assignments: dict[str, PlannerCandidate] = {}
+        locked_product_id_set: set[int] = set()
+        locked_total_cost = Decimal("0")
+
+        for pid in request.locked_product_ids:
+            cand = eligible_by_id.get(pid)
+            if cand is None or cand.product_id in locked_product_id_set:
+                continue
+            if locked_total_cost + cand.effective_price > request.budget:
+                continue
+
+            hinted_key = current_slot_hint.get(pid)
+            best_slot: SlotDefinition | None = None
+            if hinted_key:
+                best_slot = next(
+                    (
+                        s
+                        for s in slots
+                        if s.slot_key == hinted_key and s.slot_key not in locked_slot_assignments
+                    ),
+                    None,
+                )
+            if best_slot is None:
+                unlocked_slots = [s for s in slots if s.slot_key not in locked_slot_assignments]
+                scored_slots = [
+                    (self._slot_relevance(s, cand, set()), s) for s in unlocked_slots
+                ]
+                scored_slots = [(rel, s) for rel, s in scored_slots if rel > 0.0]
+                if scored_slots:
+                    best_slot = max(scored_slots, key=lambda pair: pair[0])[1]
+                else:
+                    existing_keys = {s.slot_key for s in slots}
+                    pinned_key = (
+                        hinted_key
+                        if hinted_key and hinted_key not in existing_keys
+                        else f"locked_{pid}"
+                    )
+                    best_slot = SlotDefinition(
+                        slot_key=pinned_key,
+                        slot_label=cand.category_name,
+                        keywords=(),
+                        category_hints=(),
+                        is_custom=True,
+                    )
+                    slots.append(best_slot)
+
+            locked_slot_assignments[best_slot.slot_key] = cand
+            locked_product_id_set.add(cand.product_id)
+            locked_total_cost += cand.effective_price
+
+        # Identify multi-slot stores when single_store_preferred is requested
+        preferred_store_ids: set[int] = {c.store_id for c in locked_slot_assignments.values()}
+        if request.single_store_preferred:
+            store_slot_hits: dict[int, set[str]] = {}
+            for slot in slots:
+                for cand in eligible_candidates:
+                    if self._slot_relevance(slot, cand, all_query_terms) > 0:
+                        store_slot_hits.setdefault(cand.store_id, set()).add(slot.slot_key)
+            for sid, hit_slots in store_slot_hits.items():
+                if len(hit_slots) >= 2:
+                    preferred_store_ids.add(sid)
+
+        slot_pools: list[tuple[SlotDefinition, list[tuple[PlannerCandidate, float, str, str]]]] = []
         for slot in slots:
+            if slot.slot_key in locked_slot_assignments:
+                locked_cand = locked_slot_assignments[slot.slot_key]
+                geo_priority = self._classify_geo_priority(locked_cand, request.target_location)
+                relevance = max(0.75, self._slot_relevance(slot, locked_cand, all_query_terms))
+                score, reason = self._score_candidate(
+                    slot=slot,
+                    candidate=locked_cand,
+                    relevance=relevance,
+                    geo_priority=geo_priority,
+                    target_location=request.target_location,
+                    budget=request.budget,
+                    slot_count=len(slots),
+                    price_mode=request.price_mode,
+                )
+                slot_pools.append((slot, [(locked_cand, score, geo_priority, f"مثبّت بناءً على طلبك، {reason}")]))
+                continue
+
             scored_list: list[tuple[PlannerCandidate, float, str, str]] = []
             for candidate in eligible_candidates:
+                if candidate.product_id in locked_product_id_set:
+                    continue
                 relevance = self._slot_relevance(slot, candidate, all_query_terms)
                 if relevance <= 0.0:
                     continue
@@ -416,43 +510,42 @@ class HybridPlannerService:
                     target_location=request.target_location,
                     budget=request.budget,
                     slot_count=len(slots),
+                    price_mode=request.price_mode,
                 )
                 scored_list.append((candidate, score, geo_priority, reason))
 
-            if (
-                not scored_list
-                and slot.slot_key == slots[0].slot_key
-                and eligible_candidates
-                and len(slots) == 1
-                and not all_query_terms
-            ):
-                for candidate in eligible_candidates:
-                    geo_priority = self._classify_geo_priority(
-                        candidate,
-                        request.target_location,
-                    )
-                    score, reason = self._score_candidate(
-                        slot=slot,
-                        candidate=candidate,
-                        relevance=0.25,
-                        geo_priority=geo_priority,
-                        target_location=request.target_location,
-                        budget=request.budget,
-                        slot_count=len(slots),
-                    )
-                    scored_list.append((candidate, score, geo_priority, reason))
+            if request.price_mode == "cheaper":
+                scored_list.sort(
+                    key=lambda entry: (
+                        -float(entry[0].effective_price),
+                        entry[1],
+                        1 if entry[2] == "same_district" else 0,
+                    ),
+                    reverse=True,
+                )
+            else:
+                scored_list.sort(
+                    key=lambda entry: (
+                        entry[1],
+                        1 if entry[2] == "same_district" else (0.5 if entry[2] == "same_governorate" else 0),
+                        1 if entry[0].has_active_offer else 0,
+                        -float(entry[0].effective_price),
+                    ),
+                    reverse=True,
+                )
 
-            scored_list.sort(
-                key=lambda entry: (
-                    entry[1],
-                    1 if entry[2] == "same_district" else (0.5 if entry[2] == "same_governorate" else 0),
-                    1 if entry[0].has_active_offer else 0,
-                    -float(entry[0].effective_price),
-                ),
-                reverse=True,
-            )
-            top_pool = scored_list[:6]
+            top_pool = scored_list[:5]
             seen_in_pool = {entry[0].product_id for entry in top_pool}
+            if preferred_store_ids:
+                same_store_extras = [
+                    entry
+                    for entry in scored_list
+                    if entry[0].store_id in preferred_store_ids
+                    and entry[0].product_id not in seen_in_pool
+                ][:2]
+                top_pool.extend(same_store_extras)
+                seen_in_pool.update(entry[0].product_id for entry in same_store_extras)
+
             cheapest_extra = [
                 entry
                 for entry in sorted(
@@ -463,9 +556,34 @@ class HybridPlannerService:
             ][:2]
             slot_pools.append((slot, (top_pool + cheapest_extra)[:DEFAULT_TOP_K_PER_SLOT]))
 
+        # Never return selected_items=[] easily if affordable eligible candidates exist within budget
+        if all(not pool for _, pool in slot_pools) and eligible_candidates and slots:
+            fallback_pool: list[tuple[PlannerCandidate, float, str, str]] = []
+            for candidate in eligible_candidates:
+                geo_priority = self._classify_geo_priority(candidate, request.target_location)
+                score, reason = self._score_candidate(
+                    slot=slots[0],
+                    candidate=candidate,
+                    relevance=0.25,
+                    geo_priority=geo_priority,
+                    target_location=request.target_location,
+                    budget=request.budget,
+                    slot_count=len(slots),
+                    price_mode=request.price_mode,
+                )
+                fallback_pool.append((candidate, score, geo_priority, reason))
+            fallback_pool.sort(
+                key=lambda entry: (entry[1], -float(entry[0].effective_price)),
+                reverse=True,
+            )
+            slot_pools[0] = (slot_pools[0][0], fallback_pool[:DEFAULT_TOP_K_PER_SLOT])
+
         selected_by_slot = self._optimize_bundle(
             slot_pools=slot_pools,
             budget=request.budget,
+            locked_slot_keys=set(locked_slot_assignments.keys()),
+            single_store_preferred=request.single_store_preferred,
+            price_mode=request.price_mode,
         )
 
         selected_items: list[SelectedPlanItem] = []
@@ -975,6 +1093,7 @@ class HybridPlannerService:
         slot_count: int,
         swap_mode: bool = False,
         same_category: bool = False,
+        price_mode: str = "balanced",
     ) -> tuple[float, str]:
         semantic_score = 0.36 * relevance
         if swap_mode and same_category:
@@ -1013,10 +1132,17 @@ class HybridPlannerService:
         budget_fit = 0.0
         if budget > 0:
             fair_share = budget / max(1, slot_count)
-            if candidate.effective_price <= fair_share:
-                budget_fit = 0.07
-            elif candidate.effective_price <= budget:
-                budget_fit = 0.03
+            price_ratio = float(candidate.effective_price / budget)
+            if price_mode == "cheaper":
+                budget_fit = max(0.0, 0.14 * (1.0 - min(1.0, price_ratio)))
+            elif price_mode == "premium":
+                if candidate.effective_price <= budget:
+                    budget_fit = 0.04 + 0.08 * min(1.0, price_ratio)
+            else:
+                if candidate.effective_price <= fair_share:
+                    budget_fit = 0.07
+                elif candidate.effective_price <= budget:
+                    budget_fit = 0.03
 
         total = min(
             0.99,
@@ -1104,17 +1230,23 @@ class HybridPlannerService:
         cls,
         slot_pools: list[tuple[SlotDefinition, list[tuple[PlannerCandidate, float, str, str]]]],
         budget: Decimal,
+        *,
+        locked_slot_keys: set[str] | None = None,
+        single_store_preferred: bool = False,
+        price_mode: str = "balanced",
     ) -> dict[str, tuple[PlannerCandidate, float, str, str]]:
         """اختيار أفضل توليفة من العناصر لا تتجاوز الميزانية وتوازن بين العدد والتنوع والتكتل الجغرافي."""
+        locked_keys = locked_slot_keys or set()
         options_per_slot: list[list[tuple[str, tuple[PlannerCandidate, float, str, str] | None]]] = []
         for slot, pool in slot_pools:
             choices: list[tuple[str, tuple[PlannerCandidate, float, str, str] | None]] = [
                 (slot.slot_key, item) for item in pool
             ]
-            choices.append((slot.slot_key, None))
+            if slot.slot_key not in locked_keys or not pool:
+                choices.append((slot.slot_key, None))
             options_per_slot.append(choices)
 
-        best_key: tuple[int, int, float, Decimal] | None = None
+        best_key: tuple | None = None
         best_assignment: dict[str, tuple[PlannerCandidate, float, str, str]] = {}
 
         for combo in cartesian_product(*options_per_slot):
@@ -1151,11 +1283,27 @@ class HybridPlannerService:
             filled_count = len(picked)
             distinct_categories = len(used_categories)
             geo_cluster_bonus = cls._inter_store_proximity_bonus(picked, used_stores)
+            store_consolidation_rank = (
+                -len(used_stores) if single_store_preferred and filled_count > 1 else 0
+            )
+            cost_rank = (
+                total_cost
+                if price_mode == "premium"
+                else -total_cost
+            )
+            mode_bonus = 0.0
+            if budget > 0 and filled_count > 0:
+                if price_mode == "cheaper":
+                    mode_bonus = 0.12 * (1.0 - min(1.0, float(total_cost / budget)))
+                elif price_mode == "premium":
+                    mode_bonus = 0.12 * min(1.0, float(total_cost / budget))
+
             candidate_key = (
                 filled_count,
+                store_consolidation_rank,
                 distinct_categories,
-                round(score_sum + geo_cluster_bonus, 6),
-                -total_cost,
+                round(score_sum + geo_cluster_bonus + mode_bonus, 6),
+                cost_rank,
             )
 
             if best_key is None or candidate_key > best_key:
@@ -1187,9 +1335,10 @@ class HybridPlannerService:
 
         cheapest = min(c.effective_price for c in matching_any)
         if cheapest > remaining_budget:
+            diff = cheapest - remaining_budget
             return (
                 f"أقل سعر متاح لعنصر «{slot.slot_label}» هو {cheapest} {currency}، "
-                f"ويتجاوز المتبقي من الميزانية ({remaining_budget} {currency})."
+                f"وينقص عن المتبقي من الميزانية ({remaining_budget} {currency}) بمقدار {diff} {currency} فقط."
             )
         return f"تعذر تضمين «{slot.slot_label}» ضمن القيود الحالية للباقة."
 
