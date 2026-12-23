@@ -79,7 +79,7 @@ def test_health_returns_healthy(client, mocked_services):
 
     assert data["healthy"] is True
     assert data["qdrant"] is True
-    assert data["embedding_model"] == "EfficientNet-B0"
+    assert data["embedding_model"] == "CLIP-ViT-B-16+ConvNeXt-Tiny"
     assert data["embedding_dimension"] == 1280
 
 
@@ -233,6 +233,31 @@ def test_search_returns_qdrant_results(client, mocked_services):
     ]
     embedding.embed.assert_called_once_with(image_bytes)
     qdrant.client.query_points.assert_called_once()
+    query_kwargs = qdrant.client.query_points.call_args.kwargs
+    assert query_kwargs["score_threshold"] == 0.52
+
+
+def test_search_omits_threshold_when_default_disabled(
+    client,
+    mocked_services,
+    monkeypatch,
+):
+    """Search should omit score_threshold when default is empty and none sent."""
+
+    monkeypatch.setenv("DEFAULT_SCORE_THRESHOLD", "")
+    _, qdrant = mocked_services
+    image_bytes = make_test_image()
+
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "query.png"),
+            "top_k": "3",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
     query_kwargs = qdrant.client.query_points.call_args.kwargs
     assert "score_threshold" not in query_kwargs
 
