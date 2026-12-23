@@ -335,13 +335,24 @@ def _haversine_km(
 class HybridPlannerService:
     """منسق باقات المناسبات الهجين: فهم سياقي عبر Gemini + محرك تحسين قيود جغرافي ومالي."""
 
-    def plan(self, request: CoordinatorPlanRequest) -> CoordinatorPlanResponse:
+    def plan(
+        self,
+        request: CoordinatorPlanRequest,
+        *,
+        precomputed_intent: GeminiPlannerIntent | None = None,
+    ) -> CoordinatorPlanResponse:
         """تخطيط أفضل باقة مناسبة ضمن الميزانية ومن المرشحين الحقيقيين فقط."""
-        llm_intent = extract_plan_intent_with_gemini(
-            occasion=request.occasion,
-            message=request.message,
-            preferences=request.preferences,
-            active_categories=[cat.model_dump(mode="json") for cat in request.active_categories],
+        llm_intent = (
+            precomputed_intent
+            if precomputed_intent is not None
+            else extract_plan_intent_with_gemini(
+                occasion=request.occasion,
+                message=request.message,
+                preferences=request.preferences,
+                active_categories=[
+                    cat.model_dump(mode="json") for cat in request.active_categories
+                ],
+            )
         )
 
         planning_mode: str = "constraint-solver-fallback"
