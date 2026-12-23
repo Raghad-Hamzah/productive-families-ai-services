@@ -412,3 +412,55 @@ def test_chat_internal_auth_and_invalid_body(monkeypatch):
             headers={"X-Internal-Service-Key": "chat-secret-key"},
         )
         assert ok.status_code == 200
+
+
+def test_chat_execute_plan_merges_last_two_user_history_messages(client, monkeypatch):
+    gemini_turn = gemini_module.GeminiChatTurnOutput(
+        action="plan",
+        reply="تم تجهيز الباقة بناءً على تفضيلاتك السابقة والميزانية المحددة.",
+        extracted_context=ChatExtractedContext(
+            occasion="تخرج",
+            budget=Decimal("15000"),
+            currency="YER",
+        ),
+    )
+    monkeypatch.setattr(
+        chat_module,
+        "run_conversational_chat_with_gemini",
+        lambda **kwargs: gemini_turn,
+    )
+
+    candidates = [
+        {
+            "product_id": 201,
+            "name": "فستان كروشيه يدوي",
+            "description": "مشغول يدويًا",
+            "category_id": 4,
+            "category_name": "الحرف اليدوية",
+            "store_id": 5,
+            "store_name": "لمسة إبداع",
+            "original_price": "9500.00",
+            "effective_price": "9500.00",
+            "currency": "YER",
+            "quantity": 5,
+            "has_active_offer": False,
+            "likes_count": 3,
+            "is_verified_store": True,
+        }
+    ]
+    res = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "الميزانية 15000 ريال يمني",
+            "history": [
+                {"role": "user", "content": "أريد فستان كروشيه"},
+                {"role": "assistant", "content": "ما الميزانية؟"},
+            ],
+            "context": {"occasion": "تخرج"},
+            "candidates": candidates,
+        },
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["action"] == "plan"
+    assert [item["product_id"] for item in data["plan"]["selected_items"]] == [201]

@@ -146,9 +146,23 @@ class CoordinatorChatService:
             request.context,
             merged_context,
         )
+        prior_user_msgs = (
+            []
+            if merged_context.wants_reset_occasion
+            else [
+                turn.content.strip()
+                for turn in (request.history or [])
+                if turn.role == "user" and turn.content.strip()
+            ][-2:]
+        )
+        combined_message_parts = list(
+            dict.fromkeys([*prior_user_msgs, request.message.strip()])
+        )
+        combined_message = " | ".join(part for part in combined_message_parts if part)[:4000]
+
         plan_req = CoordinatorPlanRequest(
             occasion=merged_context.occasion or "",
-            message=request.message,
+            message=combined_message or request.message,
             budget=merged_context.budget,
             currency=merged_context.currency,
             target_location=target_location,
