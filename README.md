@@ -122,11 +122,14 @@ POST /api/v1/analytics/merchant-insights
 المسارات الرئيسية:
 
 ```text
+GET  /health
 GET  /api/v1/coordinator/health
 POST /api/v1/coordinator/respond
+POST /api/v1/coordinator/plan
+POST /api/v1/coordinator/swap
 ```
 
-تستخدم الخدمة رسائل LangChain مفصولة الأدوار (`SystemMessage` / `HumanMessage` / `AIMessage`) لصد حقن الأوامر، وتصفّي `products` حتميًا مقابل `candidate_products` القادمة من Backend دون اختراع منتجات أو أسعار، وتدعم `history` متعدد الأدوار، والعملة الصريحة (`SAR`/`YER`)، و`ready_for_search`، و`subscription_required`، مع وضع احتياطي آمن عند تعذر النموذج.
+تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) لتفكيك المناسبات إلى خانات متكاملة (`POST /api/v1/coordinator/plan`) وحل التحسين المالي والجغرافي (`same_district` > `same_governorate` > `other` + `Haversine`) وتقديم بدائل الاستبدال الذكي (`POST /api/v1/coordinator/swap`) حتميًا من `candidates` فقط دون اختراع منتجات أو أسعار، مع الحفاظ على التوافق الخلفي الكامل لمسار `respond` في `v0.4`.
 
 ## الأسرار ومتغيرات البيئة
 
@@ -144,7 +147,7 @@ POST /api/v1/coordinator/respond
 Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 25 passed
-Coordinator: 43 passed, 1 warning
+Coordinator: 50 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.

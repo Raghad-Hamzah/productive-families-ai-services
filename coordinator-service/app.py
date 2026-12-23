@@ -11,7 +11,10 @@ def create_app() -> Flask:
     """إنشاء تطبيق Flask الخاص بالمنسق."""
     app = Flask(__name__)
     app.register_blueprint(coordinator_bp)
-    register_internal_auth(app, health_path="/api/v1/coordinator/health")
+    register_internal_auth(
+        app,
+        health_path={"/health", "/api/v1/coordinator/health"},
+    )
 
     return app
 

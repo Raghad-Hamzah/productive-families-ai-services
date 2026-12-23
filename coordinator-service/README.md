@@ -19,25 +19,31 @@ docker compose -f docker-compose.dev.yml up -d --build coordinator
 ## المسارات
 
 ```text
+GET  /health
 GET  /api/v1/coordinator/health
 POST /api/v1/coordinator/respond
+POST /api/v1/coordinator/plan
+POST /api/v1/coordinator/swap
 ```
 
-عند ضبط `AI_INTERNAL_TOKEN`، يتطلب مسار `respond` تمرير الترويسة `X-Internal-Service-Key` وإلا يعيد `401 unauthorized`، بينما يبقى مسار `/health` متاحًا لفحوص الجاهزية.
+عند ضبط `AI_INTERNAL_TOKEN`، تتطلب مسارات `respond` و`plan` و`swap` تمرير الترويسة `X-Internal-Service-Key` وإلا تعيد `401 unauthorized`، بينما يبقى مسارا `/health` و`/api/v1/coordinator/health` متاحين لفحوص الجاهزية.
 
 ## فحص الصحة
 
-يعيد المسار:
+يعيد كل من:
 
 ```text
+GET /health
 GET /api/v1/coordinator/health
 ```
 
-حالة Gemini والمنسق. مثال:
+حالة المنسق الهجين (`hybrid-constraint-orchestrator-v1`) والاتصال بـ Gemini. مثال:
 
 ```json
 {
   "healthy": true,
+  "service": "coordinator-service",
+  "engine": "hybrid-constraint-orchestrator-v1",
   "llm_ready": true,
   "agent_ready": true,
   "provider": "gemini",
@@ -45,7 +51,19 @@ GET /api/v1/coordinator/health
 }
 ```
 
-يعيد المسار `503` برسالة عامة آمنة (`reason: "service_unavailable"`) عند تعذر إنشاء عميل Gemini أو فشل فحصه، دون كشف تفاصيل الاستثناء في الاستجابة.
+يعمل محرك التخطيط والاستبدال (`plan` / `swap`) حتى دون تهيئة `GOOGLE_API_KEY` (`llm_ready: false` مع `healthy: true`)، بينما يعيد `/api/v1/coordinator/health` الحالة `503` برسالة عامة آمنة (`reason: "service_unavailable"`) عند فشل فحص عميل Gemini المفعّل.
+
+## المرحلة الأولى: تخطيط المناسبة والاستبدال الذكي (`plan` / `swap`)
+
+### 1. تخطيط باقة المناسبة (`POST /api/v1/coordinator/plan`)
+- يستقبل `occasion` و`message` و`budget` و`currency` (`SAR`/`YER`) و`target_location` (`governorate_id`, `district_id`, `latitude`, `longitude`) و`preferences` و`active_categories` و`candidates`.
+- يفكّك المناسبة إلى 2–4 خانات وظيفية (`slots`) مثل الحلويات والورود والهدايا والعطور والضيافة، ثم يحل مسألة التحسين متعدد الأهداف مع التزام صارم بأن `sum(effective_price) <= budget`.
+- يعطي أولوية جغرافية صريحة (`same_district` ثم `same_governorate` ثم `other`) مع ترتيب احتياطي بالمسافة الفعلية (`Haversine`) وتفضيل العروض النشطة والمتاجر الموثقة.
+- يلتزم حتميًا بقائمة `candidates` القادمة من Backend ولا يخترع أي `product_id` أو سعر أو عملة، ويوضح أي خانات ناقصة في `unfilled_slots` مع السبب.
+
+### 2. الاستبدال الذكي (`POST /api/v1/coordinator/swap`)
+- يستقبل `target_product_id` و`excluded_product_ids` و`category_id` و`remaining_budget` و`currency` و`target_location` و`candidates`.
+- يستبعد المنتجات المرفوضة والمنتهية المخزون (`quantity <= 0`) أو التي تتجاوز `remaining_budget`، ويفضل نفس التصنيف ثم الترتيب الجغرافي والعروض، ويعيد حتى `3` بدائل في `alternatives`.
 
 ## طلب Respond
 
@@ -119,7 +137,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`43 passed`) عقود `v0.4`، جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية.
+تغطي الاختبارات (`50 passed`) عقود التخطيط والاستبدال الذكي للمرحلة الأولى (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
 
 ## الأعمال المؤجلة (`v0.5`)
 

@@ -247,8 +247,10 @@ class CoordinatorService:
             preserve_safety_reply=preserve_safety_reply,
         )
 
-    def check_llm(self) -> str:
-        """التحقق من إنشاء عميل Gemini."""
+    def check_llm(self) -> str | None:
+        """التحقق من جاهزية عميل Gemini دون إسقاط المنسق إذا لم يُضبط المفتاح."""
+        if not os.getenv("GOOGLE_API_KEY", "").strip():
+            return None
         service = get_gemini_service()
         return service.model.model
 
