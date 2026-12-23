@@ -820,3 +820,97 @@ def test_non_json_body_returns_uniform_400_instead_of_415(client):
     assert res.status_code == 400
     data = res.get_json()
     assert data["code"] == "invalid_request"
+
+
+def test_custom_item_slots_do_not_bleed_terms_across_siblings(client):
+    candidates = [
+        make_candidate(
+            950,
+            "قهوة يمنية أصيلة",
+            9,
+            "مشروبات وبن",
+            60,
+            "محمصة اليمن",
+            "4500.00",
+            description="بن خولاني محمص",
+        ),
+        make_candidate(
+            951,
+            "ضيافة شاي عدني",
+            9,
+            "مشروبات وبن",
+            61,
+            "بيت الشاي",
+            "3000.00",
+            description="مشروبات ضيافة ساخنة",
+        ),
+    ]
+
+    response = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "أريد قهوة ومكسرات",
+            "budget": "15000.00",
+            "currency": "YER",
+            "candidates": candidates,
+        },
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert [item["product_id"] for item in data["selected_items"]] == [950]
+    unfilled_labels = [slot["slot_label"] for slot in data["unfilled_slots"]]
+    assert "مكسرات" in unfilled_labels
+
+
+def test_welcome_summary_rejects_fabricated_numbers_or_currency_prices(client, monkeypatch):
+    from services import gemini_service as gemini_module
+    from services import planner_service as planner_module
+
+    candidates = [
+        make_candidate(
+            960,
+            "كيكة تخرج منزلية",
+            1,
+            "حلويات ومخبوزات",
+            62,
+            "مخبز البيت",
+            "7000.00",
+        )
+    ]
+
+    noisy_intent = gemini_module.GeminiPlannerIntent(
+        occasion_title="تخرج",
+        is_specific_item_request=True,
+        slots=[
+            gemini_module.GeminiPlanSlot(
+                slot_key="sweets",
+                slot_label="كيك التخرج",
+                keywords=["كيك", "كيكه"],
+                category_hints=["حلويات"],
+            )
+        ],
+        expanded_terms=[],
+        welcome_summary="باقة رائعة بسعر 999 ريال فقط!",
+    )
+    monkeypatch.setattr(
+        planner_module,
+        "extract_plan_intent_with_gemini",
+        lambda **kwargs: noisy_intent,
+    )
+
+    response = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "تخرج",
+            "message": "أريد كيكة تخرج",
+            "budget": "10000.00",
+            "currency": "YER",
+            "candidates": candidates,
+        },
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["planning_mode"] == "hybrid-gemini+solver"
+    assert "999" not in data["summary"]
+    assert "7000" in data["summary"]

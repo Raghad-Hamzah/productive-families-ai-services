@@ -611,12 +611,16 @@ class HybridPlannerService:
 
     @staticmethod
     def _sanitize_welcome_summary(note: str) -> str:
-        """التحقق من سلامة الملخص الترحيبي القادم من Gemini ومنع أي اختلاق أرقام أو تسريب."""
+        """التحقق من سلامة الملخص الترحيبي القادم من Gemini ومنع أي اختلاق أرقام أو أسعار أو تسريب."""
         cleaned = (note or "").strip()
         if not cleaned or len(cleaned) > 350:
             return ""
         lowered = cleaned.lower()
         if any(marker in lowered for marker in UNSAFE_SUMMARY_MARKERS):
+            return ""
+        if re.search(r"[\d٠-٩]", cleaned):
+            return ""
+        if re.search(r"(?:ريال|\bsar\b|\byer\b|ر\.س|ر\.ي|\$|٪|%)", lowered):
             return ""
         return cleaned
 
@@ -758,11 +762,11 @@ class HybridPlannerService:
 
         ordered: list[SlotDefinition] = [SLOT_CATALOG[key] for key in selected_keys]
 
-        # When user requests specific product(s)/category not in SLOT_CATALOG (e.g. "فستان كروشيه", "قهوة ومكسرات")
+        # When user requests specific product(s)/category (e.g. "فستان كروشيه", "قهوة ومكسرات")
         specific_clauses = cls._split_specific_clauses(message, preferences)
         if not is_occasion_or_bundle:
-            if not ordered and specific_clauses:
-                custom_slots: list[SlotDefinition] = []
+            if specific_clauses:
+                custom_slots: list[SlotDefinition] = list(ordered)
                 for idx, clause in enumerate(specific_clauses, start=1):
                     clause_tokens = tuple(
                         dict.fromkeys(
@@ -771,6 +775,15 @@ class HybridPlannerService:
                             if tok not in NON_PRODUCT_STOPWORDS
                         )
                     )
+                    already_covered = any(
+                        any(
+                            tok in slot.keywords or any(tok in kw for kw in slot.keywords)
+                            for tok in clause_tokens
+                        )
+                        for slot in custom_slots
+                    )
+                    if already_covered:
+                        continue
                     matched_cat_hints = tuple(
                         normalize_arabic(cat.name)
                         for cat in active_categories
@@ -785,7 +798,8 @@ class HybridPlannerService:
                             is_custom=True,
                         )
                     )
-                return custom_slots[:4]
+                if custom_slots:
+                    return custom_slots[:4]
 
             if ordered:
                 return ordered[:4]
@@ -867,9 +881,11 @@ class HybridPlannerService:
             if hint_norm and (hint_norm in cat_norm or hint_norm in cat_tokens):
                 cat_hits += 1
 
+        # Isolate custom user-requested item slots so sibling-slot query terms don't bleed in.
+        scoped_query_terms: set[str] = set() if slot.is_custom else query_terms
         pref_hits = 0
         fuzzy_pref_hits = 0
-        for term in query_terms:
+        for term in scoped_query_terms:
             if term in text or term in text_tokens:
                 pref_hits += 1
             elif _fuzzy_token_match(term, text_tokens):
