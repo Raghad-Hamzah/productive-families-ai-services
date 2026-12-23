@@ -124,12 +124,13 @@ POST /api/v1/analytics/merchant-insights
 ```text
 GET  /health
 GET  /api/v1/coordinator/health
-POST /api/v1/coordinator/respond
+POST /api/v1/coordinator/chat
 POST /api/v1/coordinator/plan
 POST /api/v1/coordinator/swap
+POST /api/v1/coordinator/respond
 ```
 
-تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) الذي يجمع بين طبقة فهم عبر `Gemini` لتحويل الوصف الحر إلى خانات ومرادفات وتوليد ملخص طبيعي (`hybrid-gemini+solver` مع تراجع آمن `constraint-solver-fallback`) ومحرك تحسين مالي وجغرافي للتكتل المكاني وتقليل المسافة البينية بين المتاجر (`same_district` > `same_governorate` > `other` + `Haversine`) في `POST /api/v1/coordinator/plan` و`POST /api/v1/coordinator/swap` حتميًا من `candidates` فقط، مع الحفاظ على التوافق الخلفي الكامل لمسار `respond` في `v0.4`.
+تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) مع نقطة الحوار الطبيعي التفاعلي (`POST /api/v1/coordinator/chat` بنهج `Gemini-first` بدرجة حرارة `0.6`) الذي يرد طبيعيًا على التحيات والدردشة ويناقش العميل ثم يستدعي التخطيط المالي والجغرافي (`POST /api/v1/coordinator/plan`) والتكتل المكاني (`same_district` > `same_governorate` > `other` + `Haversine`) والاستبدال الذكي (`POST /api/v1/coordinator/swap`) حتميًا من `candidates` فقط دون اختراع منتجات أو أسعار، مع التراجع الآمن (`fallback`) عند تعذر النموذج والحفاظ على التوافق الخلفي لمسار `respond` في `v0.4`.
 
 ## الأسرار ومتغيرات البيئة
 
@@ -147,7 +148,7 @@ POST /api/v1/coordinator/swap
 Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 25 passed
-Coordinator: 57 passed, 1 warning
+Coordinator: 66 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.

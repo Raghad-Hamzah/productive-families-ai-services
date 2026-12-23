@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from schemas.coordinator import ConversationMessage
+
 
 class TargetLocation(BaseModel):
     """الموقع الجغرافي المستهدف للمناسبة."""
@@ -182,3 +184,85 @@ class CoordinatorSwapResponse(BaseModel):
     slot_key: str
     alternatives: list[SwapAlternative]
     source: Literal["coordinator-service"] = "coordinator-service"
+
+
+class ChatAccumulatedContext(BaseModel):
+    """السياق المجمّع عبر أدوار المحادثة بين المستخدم والمنسق."""
+
+    occasion: str | None = None
+    budget: Decimal | None = Field(default=None, ge=0)
+    currency: Literal["SAR", "YER"] | None = None
+    target_location: TargetLocation | None = None
+    preferences: list[str] = Field(default_factory=list)
+    excluded_product_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("occasion", mode="before")
+    @classmethod
+    def strip_occasion(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("preferences", mode="before")
+    @classmethod
+    def clean_preferences(cls, value: object) -> object:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return value
+
+
+class ChatExtractedContext(BaseModel):
+    """القيم المستخلصة من رسالة العميل لحفظها وتمريرها في الأدوار التالية."""
+
+    occasion: str | None = None
+    budget: Decimal | None = Field(default=None, ge=0)
+    currency: Literal["SAR", "YER"] | None = None
+    preferences: list[str] = Field(default_factory=list)
+    governorate_name: str | None = None
+    district_name: str | None = None
+    wants_reset_occasion: bool = False
+
+    @field_validator("occasion", "governorate_name", "district_name", mode="before")
+    @classmethod
+    def strip_optional_names(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("preferences", mode="before")
+    @classmethod
+    def clean_extracted_preferences(cls, value: object) -> object:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return value
+
+
+class CoordinatorChatRequest(BaseModel):
+    """طلب المحادثة التفاعلية والتنسيق الكامل عبر المنسق الذكي."""
+
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[ConversationMessage] = Field(default_factory=list, max_length=20)
+    context: ChatAccumulatedContext | None = None
+    active_categories: list[ActiveCategoryInput] = Field(default_factory=list)
+    candidates: list[PlannerCandidate] = Field(default_factory=list)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def strip_chat_message(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class CoordinatorChatResponse(BaseModel):
+    """استجابة المحادثة الطبيعية والتنسيق التلقائي للباقة."""
+
+    action: Literal["chat", "plan"]
+    reply: str
+    extracted_context: ChatExtractedContext
+    plan: CoordinatorPlanResponse | None = None
+    source: Literal["gemini", "fallback"] = "gemini"

@@ -21,12 +21,13 @@ docker compose -f docker-compose.dev.yml up -d --build coordinator
 ```text
 GET  /health
 GET  /api/v1/coordinator/health
-POST /api/v1/coordinator/respond
+POST /api/v1/coordinator/chat
 POST /api/v1/coordinator/plan
 POST /api/v1/coordinator/swap
+POST /api/v1/coordinator/respond
 ```
 
-عند ضبط `AI_INTERNAL_TOKEN`، تتطلب مسارات `respond` و`plan` و`swap` تمرير الترويسة `X-Internal-Service-Key` وإلا تعيد `401 unauthorized`، بينما يبقى مسارا `/health` و`/api/v1/coordinator/health` متاحين لفحوص الجاهزية.
+عند ضبط `AI_INTERNAL_TOKEN`، تتطلب مسارات `chat` و`plan` و`swap` و`respond` تمرير الترويسة `X-Internal-Service-Key` وإلا تعيد `401 unauthorized`، بينما يبقى مسارا `/health` و`/api/v1/coordinator/health` متاحين لفحوص الجاهزية.
 
 ## فحص الصحة
 
@@ -52,6 +53,38 @@ GET /api/v1/coordinator/health
 ```
 
 يعمل محرك التخطيط والاستبدال (`plan` / `swap`) حتى دون تهيئة `GOOGLE_API_KEY` (`llm_ready: false` مع `healthy: true`)، بينما يعيد `/api/v1/coordinator/health` الحالة `503` برسالة عامة آمنة (`reason: "service_unavailable"`) عند فشل فحص عميل Gemini المفعّل.
+
+## المرحلة الأولى بلس: المحادثة الطبيعية والتنسيق التلقائي (`POST /api/v1/coordinator/chat`)
+
+يوفّر المسار تجربة محادثة تفاعلية **Gemini-first** (`temperature=0.6`) ثم يستدعي محرك التخطيط تلقائيًا عند جاهزية الطلب:
+
+### مدخلات الطلب
+- `message`: رسالة العميل الحالية كما هي (لا يشترط وجود `budget` أو `occasion`).
+- `history`: آخر رسائل المحادثة (`[{"role": "user" | "assistant", "content": "..."}]`).
+- `context` *(اختياري)*: السياق المجمّع (`occasion`, `budget`, `currency`, `target_location`, `preferences`, `excluded_product_ids`).
+- `active_categories` و`candidates`: التصنيفات الفعالة وقائمة المنتجات المرشحة الحقيقية من Backend.
+
+### مخرجات الاستجابة (`200 OK`)
+```json
+{
+  "action": "chat",
+  "reply": "رد طبيعي ودود من المنسق...",
+  "extracted_context": {
+    "occasion": "خطوبة",
+    "budget": null,
+    "currency": null,
+    "preferences": ["ورد"],
+    "governorate_name": null,
+    "district_name": null,
+    "wants_reset_occasion": false
+  },
+  "plan": null,
+  "source": "gemini"
+}
+```
+- في حالة التحية أو الاستفسار أو النقاش التدريجي: `action = "chat"` و`plan = null` مع رد طبيعي من Gemini (`source = "gemini"`).
+- عند وضوح المناسبة/الطلب + الميزانية والعملة (`SAR` أو `YER`): يستدعي تلقائيًا محرك التخطيط على `candidates` الحقيقية ويعيد `action = "plan"` وبداخله كائن `plan` الكامل.
+- يتراجع إلى `source = "fallback"` فقط عند تعذر الاتصال بـ Gemini مع بقاء الحماية ضد حقن الأوامر وتسريب الأسرار والهلوسة.
 
 ## المرحلة الأولى: تخطيط المناسبة والاستبدال الذكي (`plan` / `swap`)
 
@@ -138,7 +171,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`57 passed`) عقود التخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
+تغطي الاختبارات (`66 passed`) عقود المحادثة التفاعلية الكاملة (`/chat`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
 
 ## الأعمال المؤجلة (`v0.5`)
 

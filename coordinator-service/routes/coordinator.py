@@ -9,9 +9,11 @@ from pydantic import ValidationError
 
 from schemas.coordinator import CoordinatorRequest
 from schemas.planner import (
+    CoordinatorChatRequest,
     CoordinatorPlanRequest,
     CoordinatorSwapRequest,
 )
+from services.chat_service import get_chat_service
 from services.coordinator_service import get_coordinator_service
 from services.planner_service import ENGINE_NAME, get_planner_service
 
@@ -64,6 +66,24 @@ def health_check():
             "model": service_name,
         }
     ), 200
+
+
+@coordinator_bp.post("/api/v1/coordinator/chat")
+def chat_and_coordinate():
+    """محادثة تفاعلية طبيعية عبر Gemini مع استدعاء التخطيط تلقائيًا عند الجاهزية."""
+    try:
+        payload = CoordinatorChatRequest.model_validate(request.get_json(silent=True))
+    except (ValidationError, TypeError):
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "valid coordinator chat request is required",
+                "details": [],
+            }
+        ), 400
+
+    response = get_chat_service().chat(payload)
+    return jsonify(response.model_dump(mode="json")), 200
 
 
 @coordinator_bp.post("/api/v1/coordinator/plan")
