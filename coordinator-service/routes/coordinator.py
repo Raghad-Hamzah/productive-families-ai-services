@@ -70,7 +70,7 @@ def health_check():
 def plan_occasion():
     """تخطيط باقة مناسبة متكاملة من مرشحي Backend دون هلوسة."""
     try:
-        payload = CoordinatorPlanRequest.model_validate(request.get_json())
+        payload = CoordinatorPlanRequest.model_validate(request.get_json(silent=True))
     except (ValidationError, TypeError):
         return jsonify(
             {
@@ -88,7 +88,7 @@ def plan_occasion():
 def swap_item():
     """اقتراح حتى 3 بدائل مناسبة لعنصر داخل الباقة ضمن الميزانية المتبقية."""
     try:
-        payload = CoordinatorSwapRequest.model_validate(request.get_json())
+        payload = CoordinatorSwapRequest.model_validate(request.get_json(silent=True))
     except (ValidationError, TypeError):
         return jsonify(
             {
@@ -106,7 +106,7 @@ def swap_item():
 def respond():
     """إرجاع رد المنسق والتحقق من المدخلات."""
     try:
-        payload = CoordinatorRequest.model_validate(request.get_json())
+        payload = CoordinatorRequest.model_validate(request.get_json(silent=True))
     except (ValidationError, TypeError):
         return jsonify(
             {

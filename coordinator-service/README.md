@@ -57,8 +57,9 @@ GET /api/v1/coordinator/health
 
 ### 1. تخطيط باقة المناسبة (`POST /api/v1/coordinator/plan`)
 - يستقبل `occasion` و`message` و`budget` و`currency` (`SAR`/`YER`) و`target_location` (`governorate_id`, `district_id`, `latitude`, `longitude`) و`preferences` و`active_categories` و`candidates`.
-- يفكّك المناسبة إلى 2–4 خانات وظيفية (`slots`) مثل الحلويات والورود والهدايا والعطور والضيافة، ثم يحل مسألة التحسين متعدد الأهداف مع التزام صارم بأن `sum(effective_price) <= budget`.
-- يعطي أولوية جغرافية صريحة (`same_district` ثم `same_governorate` ثم `other`) مع ترتيب احتياطي بالمسافة الفعلية (`Haversine`) وتفضيل العروض النشطة والمتاجر الموثقة.
+- يستخدم طبقة فهم هجينة عبر `Gemini` (`with_structured_output` بمهلة قصيرة) لتحويل الوصف الحر إلى خانات ديناميكية متوافقة مع `active_categories` ومرادفات باللهجة اليمنية والسعودية وملخص ترحيبي طبيعي (`planning_mode: "hybrid-gemini+solver"`), ويتراجع تلقائيًا عند تعذر النموذج إلى المحرك الخوارزمي المرن مع مطابقة جزئية وتشابه أحرف (`planning_mode: "constraint-solver-fallback"`).
+- يحترم طلبات العناصر المحددة (مثل «أريد قهوة ومكسرات» أو «فستان كروشيه») دون فرض خانات هدايا قسرية، بينما يفكّك المناسبات العامة إلى 2–4 خانات متكاملة.
+- يحل مسألة التحسين متعدد الأهداف مع التزام صارم بأن `sum(effective_price) <= budget`، وتفضيل التكتل المكاني وتقليل المسافة البينية بين المتاجر المختارة (`same_district` > `same_governorate` > `other` + `Haversine`) مع الاستفادة من العروض النشطة.
 - يلتزم حتميًا بقائمة `candidates` القادمة من Backend ولا يخترع أي `product_id` أو سعر أو عملة، ويوضح أي خانات ناقصة في `unfilled_slots` مع السبب.
 
 ### 2. الاستبدال الذكي (`POST /api/v1/coordinator/swap`)
@@ -137,7 +138,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`50 passed`) عقود التخطيط والاستبدال الذكي للمرحلة الأولى (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
+تغطي الاختبارات (`55 passed`) عقود التخطيط الهجين عبر Gemini والـ fallback والتشابه المرن والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4` (جاهزية البحث والعملة، صد حقن الأوامر ومنع تسريب الأسرار وتثبيت رسائل الرفض الأمني، تصفية `candidate_products` ومنع الهلوسة، تعدد الأدوار، الاشتراك غير الفعال، التزامن، والحماية الداخلية).
 
 ## الأعمال المؤجلة (`v0.5`)
 

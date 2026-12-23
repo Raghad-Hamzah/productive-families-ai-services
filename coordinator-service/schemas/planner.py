@@ -141,6 +141,10 @@ class CoordinatorPlanResponse(BaseModel):
     summary: str
     selected_items: list[SelectedPlanItem]
     unfilled_slots: list[UnfilledSlot] = Field(default_factory=list)
+    planning_mode: Literal[
+        "hybrid-gemini+solver",
+        "constraint-solver-fallback",
+    ] = "constraint-solver-fallback"
     source: Literal["coordinator-service"] = "coordinator-service"
 
 

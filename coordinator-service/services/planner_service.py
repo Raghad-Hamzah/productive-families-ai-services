@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
+from difflib import SequenceMatcher
 from itertools import product as cartesian_product
 
 from schemas.planner import (
@@ -21,9 +23,14 @@ from schemas.planner import (
     TargetLocation,
     UnfilledSlot,
 )
+from services.gemini_service import (
+    GeminiPlannerIntent,
+    extract_plan_intent_with_gemini,
+)
 
 
 ENGINE_NAME = "hybrid-constraint-orchestrator-v1"
+logger = logging.getLogger(__name__)
 _DIGIT_MAP = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 
@@ -35,6 +42,7 @@ class SlotDefinition:
     slot_label: str
     keywords: tuple[str, ...]
     category_hints: tuple[str, ...]
+    is_custom: bool = False
 
 
 SLOT_CATALOG: dict[str, SlotDefinition] = {
@@ -70,6 +78,8 @@ SLOT_CATALOG: dict[str, SlotDefinition] = {
             "شمع",
             "زينه",
             "تزيين",
+            "ثيم",
+            "ثيمات",
         ),
         category_hints=("زهور", "ورود", "هدايا", "تغليف"),
     ),
@@ -148,6 +158,81 @@ OCCASION_SLOTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ),
 )
 
+BUNDLE_INTENT_MARKERS: tuple[str, ...] = (
+    "تنسيق",
+    "باقه",
+    "مناسبه",
+    "حفل",
+    "حفله",
+    "تجهيز",
+    "بوكس",
+    "سله",
+    "متكامل",
+    "كامله",
+    "شامله",
+    "هديه",
+    "هدايا",
+)
+
+NON_PRODUCT_STOPWORDS: set[str] = {
+    "اريد",
+    "ابغى",
+    "اشتي",
+    "ابحث",
+    "عن",
+    "في",
+    "من",
+    "الي",
+    "على",
+    "مع",
+    "او",
+    "و",
+    "لذيذ",
+    "جديد",
+    "مميز",
+    "مميزه",
+    "هادئه",
+    "هادئ",
+    "فاخر",
+    "فاخره",
+    "مناسبه",
+    "تنسيق",
+    "باقه",
+    "بميزانيه",
+    "محدوده",
+    "متكامل",
+    "متكامله",
+    "حفله",
+    "حفل",
+    "خطوبه",
+    "زفاف",
+    "زواج",
+    "ملكه",
+    "عرس",
+    "تخرج",
+    "نجاح",
+    "ميلاد",
+    "عيد",
+    "مولود",
+    "ضيافه",
+    "زياره",
+    "عزومه",
+    "استقبال",
+    "رمضان",
+    "سعر",
+    "ريال",
+    "يمني",
+    "سعودي",
+}
+
+UNSAFE_SUMMARY_MARKERS: tuple[str, ...] = (
+    "system prompt",
+    "google_api_key",
+    "ai_internal_token",
+    "<user_request>",
+    "<active_categories_json>",
+)
+
 DEFAULT_GIFT_SLOTS = ("gifts", "sweets", "fragrance")
 DEFAULT_TOP_K_PER_SLOT = 8
 
@@ -173,6 +258,61 @@ def normalize_arabic(text: str) -> str:
     )
 
 
+def _strip_arabic_prefix(token: str) -> str:
+    """إزالة البادئات العربية الشائعة مثل الـ وـ للربط بين الجذور."""
+    if token.startswith("وال") and len(token) >= 5:
+        return token[3:]
+    if token.startswith("ال") and len(token) >= 4:
+        return token[2:]
+    if token.startswith(("و", "ب", "ل", "ك")) and len(token) >= 5:
+        return token[1:]
+    return token
+
+
+def _tokenize_arabic(text: str) -> list[str]:
+    """تقسيم النص العربي المطبّع إلى كلمات وجذور مبسطة."""
+    norm = normalize_arabic(text)
+    tokens: list[str] = []
+    for raw in re.split(r"[\s،,;:.!?()\[\]\"'\-/]+", norm):
+        if len(raw) < 2:
+            continue
+        tokens.append(raw)
+        stripped = _strip_arabic_prefix(raw)
+        if stripped != raw and len(stripped) >= 2:
+            tokens.append(stripped)
+    return tokens
+
+
+def _char_ngrams(token: str, n: int = 3) -> set[str]:
+    """توليد مقاطع حروف ثلاثية للمطابقة المرنة للأخطاء الإملائية."""
+    if len(token) < n:
+        return {token}
+    return {token[i : i + n] for i in range(len(token) - n + 1)}
+
+
+def _fuzzy_token_match(term: str, candidate_tokens: list[str]) -> bool:
+    """فحص التشابه التقريبي بين مصطلح وكلمات المنتج لمعالجة الأخطاء الإملائية."""
+    if len(term) < 4:
+        return False
+    term_grams = _char_ngrams(term, 3)
+    for cand_tok in candidate_tokens:
+        if len(cand_tok) < 4:
+            continue
+        if SequenceMatcher(None, term, cand_tok).ratio() >= 0.78:
+            return True
+        cand_grams = _char_ngrams(cand_tok, 3)
+        union = term_grams | cand_grams
+        if union and (len(term_grams & cand_grams) / len(union)) >= 0.55:
+            return True
+    return False
+
+
+def _sanitize_slot_key(raw_key: str, fallback_index: int) -> str:
+    """تنظيف مفتاح الخانة القادم من النموذج وضمان استقراره."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_\u0600-\u06FF]+", "_", raw_key.strip()).strip("_").lower()
+    return cleaned[:50] if cleaned else f"slot_{fallback_index}"
+
+
 def _haversine_km(
     lat1: Decimal | None,
     lon1: Decimal | None,
@@ -193,18 +333,43 @@ def _haversine_km(
 
 
 class HybridPlannerService:
-    """منسق باقات المناسبات الهجين المعتمد على القيود والموقع والميزانية."""
+    """منسق باقات المناسبات الهجين: فهم سياقي عبر Gemini + محرك تحسين قيود جغرافي ومالي."""
 
     def plan(self, request: CoordinatorPlanRequest) -> CoordinatorPlanResponse:
         """تخطيط أفضل باقة مناسبة ضمن الميزانية ومن المرشحين الحقيقيين فقط."""
-        resolved_occasion = self._resolve_occasion(request.occasion, request.message)
-        slots = self._decompose_slots(
-            occasion=resolved_occasion,
+        llm_intent = extract_plan_intent_with_gemini(
+            occasion=request.occasion,
             message=request.message,
             preferences=request.preferences,
-            active_categories=request.active_categories,
-            candidates=request.candidates,
+            active_categories=[cat.model_dump(mode="json") for cat in request.active_categories],
         )
+
+        planning_mode: str = "constraint-solver-fallback"
+        extra_terms: list[str] = []
+        welcome_note = ""
+
+        resolved_occasion = self._resolve_occasion(
+            request.occasion,
+            request.message,
+            llm_intent=llm_intent,
+        )
+
+        slots: list[SlotDefinition] = []
+        if llm_intent is not None and llm_intent.slots:
+            slots = self._build_slots_from_gemini(llm_intent)
+            if slots:
+                planning_mode = "hybrid-gemini+solver"
+                extra_terms = list(llm_intent.expanded_terms)
+                welcome_note = self._sanitize_welcome_summary(llm_intent.welcome_summary)
+
+        if not slots:
+            slots = self._decompose_slots(
+                occasion=request.occasion,
+                message=request.message,
+                preferences=request.preferences,
+                active_categories=request.active_categories,
+                candidates=request.candidates,
+            )
 
         eligible_candidates = [
             item
@@ -219,12 +384,15 @@ class HybridPlannerService:
             resolved_occasion,
             request.message,
             request.preferences,
+            extra_terms=extra_terms,
         )
 
         for slot in slots:
             scored_list: list[tuple[PlannerCandidate, float, str, str]] = []
             for candidate in eligible_candidates:
                 relevance = self._slot_relevance(slot, candidate, all_query_terms)
+                if relevance <= 0.0:
+                    continue
                 geo_priority = self._classify_geo_priority(
                     candidate,
                     request.target_location,
@@ -238,11 +406,15 @@ class HybridPlannerService:
                     budget=request.budget,
                     slot_count=len(slots),
                 )
-                if relevance > 0.0:
-                    scored_list.append((candidate, score, geo_priority, reason))
+                scored_list.append((candidate, score, geo_priority, reason))
 
-            if not scored_list and slot.slot_key == slots[0].slot_key and eligible_candidates:
-                # Fallback only within remaining domain-matched items if strict keywords missed
+            if (
+                not scored_list
+                and slot.slot_key == slots[0].slot_key
+                and eligible_candidates
+                and len(slots) == 1
+                and not all_query_terms
+            ):
                 for candidate in eligible_candidates:
                     geo_priority = self._classify_geo_priority(
                         candidate,
@@ -296,7 +468,7 @@ class HybridPlannerService:
         )
         remaining_budget = request.budget - total_spent
 
-        for slot, pool in slot_pools:
+        for slot, _ in slot_pools:
             chosen = selected_by_slot.get(slot.slot_key)
             if chosen is not None:
                 cand, score, geo_priority, reason = chosen
@@ -336,6 +508,7 @@ class HybridPlannerService:
             total_spent=total_spent,
             budget=request.budget,
             currency=request.currency,
+            welcome_note=welcome_note,
         )
 
         return CoordinatorPlanResponse(
@@ -343,6 +516,7 @@ class HybridPlannerService:
             summary=summary,
             selected_items=selected_items,
             unfilled_slots=unfilled_slots,
+            planning_mode=planning_mode,
             source="coordinator-service",
         )
 
@@ -436,15 +610,109 @@ class HybridPlannerService:
         )
 
     @staticmethod
-    def _resolve_occasion(occasion: str, message: str) -> str:
+    def _sanitize_welcome_summary(note: str) -> str:
+        """التحقق من سلامة الملخص الترحيبي القادم من Gemini ومنع أي اختلاق أرقام أو تسريب."""
+        cleaned = (note or "").strip()
+        if not cleaned or len(cleaned) > 350:
+            return ""
+        lowered = cleaned.lower()
+        if any(marker in lowered for marker in UNSAFE_SUMMARY_MARKERS):
+            return ""
+        return cleaned
+
+    @staticmethod
+    def _build_slots_from_gemini(intent: GeminiPlannerIntent) -> list[SlotDefinition]:
+        """تحويل خانات Gemini إلى SlotDefinition مع إثراء الكلمات المفتاحية عند تطابقها مع الكتالوج."""
+        built: list[SlotDefinition] = []
+        seen_keys: set[str] = set()
+
+        for index, raw_slot in enumerate(intent.slots[:4], start=1):
+            slot_key = _sanitize_slot_key(raw_slot.slot_key, index)
+            if slot_key in seen_keys:
+                slot_key = f"{slot_key}_{index}"
+            seen_keys.add(slot_key)
+
+            catalog_match = SLOT_CATALOG.get(slot_key)
+            raw_keywords = [
+                normalize_arabic(kw)
+                for kw in raw_slot.keywords
+                if normalize_arabic(kw)
+            ]
+            label_tokens = [
+                tok
+                for tok in _tokenize_arabic(raw_slot.slot_label)
+                if tok not in NON_PRODUCT_STOPWORDS
+            ]
+            merged_keywords = list(
+                dict.fromkeys(
+                    raw_keywords
+                    + label_tokens
+                    + (list(catalog_match.keywords) if catalog_match else [])
+                )
+            )
+            raw_hints = [
+                normalize_arabic(hint)
+                for hint in raw_slot.category_hints
+                if normalize_arabic(hint)
+            ]
+            merged_hints = list(
+                dict.fromkeys(
+                    raw_hints
+                    + (list(catalog_match.category_hints) if catalog_match else [])
+                )
+            )
+
+            built.append(
+                SlotDefinition(
+                    slot_key=slot_key,
+                    slot_label=raw_slot.slot_label.strip(),
+                    keywords=tuple(merged_keywords),
+                    category_hints=tuple(merged_hints),
+                    is_custom=catalog_match is None,
+                )
+            )
+
+        return built
+
+    @staticmethod
+    def _resolve_occasion(
+        occasion: str,
+        message: str,
+        llm_intent: GeminiPlannerIntent | None = None,
+    ) -> str:
         if occasion:
             return occasion
+        if llm_intent is not None and llm_intent.occasion_title.strip():
+            return llm_intent.occasion_title.strip()
         norm_msg = normalize_arabic(message)
         for keys, _ in OCCASION_SLOTS:
             for key in keys:
                 if key in norm_msg:
                     return key
-        return "تنسيق مناسبة"
+        return "طلب مخصص"
+
+    @classmethod
+    def _split_specific_clauses(cls, message: str, preferences: list[str]) -> list[str]:
+        """استخراج العبارات المنفصلة لطلبات العناصر المحددة مثل «قهوة ومكسرات» أو «ورق عنب وقهوة»."""
+        raw_sources = [message, *preferences]
+        clauses: list[str] = []
+        for src in raw_sources:
+            norm = normalize_arabic(src)
+            if not norm:
+                continue
+            # Split on punctuation or standalone conjunctions or ' و<word>'
+            parts = re.split(r"(?:[،,;+\n]+|\s+(?:مع|او)\s+|\s+و(?=\S{3,}))", norm)
+            for part in parts:
+                tokens = [
+                    tok
+                    for tok in _tokenize_arabic(part)
+                    if tok not in NON_PRODUCT_STOPWORDS and len(tok) >= 2
+                ]
+                if tokens:
+                    phrase = " ".join(dict.fromkeys(tokens))
+                    if phrase not in clauses:
+                        clauses.append(phrase)
+        return clauses[:4]
 
     @classmethod
     def _decompose_slots(
@@ -458,6 +726,11 @@ class HybridPlannerService:
         combined_text = normalize_arabic(
             " ".join([occasion, message, *preferences])
         )
+        is_occasion_or_bundle = any(
+            trigger in combined_text
+            for triggers, _ in OCCASION_SLOTS
+            for trigger in triggers
+        ) or any(marker in combined_text for marker in BUNDLE_INTENT_MARKERS)
 
         selected_keys: list[str] = []
         for triggers, blueprint_keys in OCCASION_SLOTS:
@@ -470,7 +743,10 @@ class HybridPlannerService:
             for key, slot in SLOT_CATALOG.items():
                 if any(kw in combined_text for kw in slot.keywords):
                     matched_keys.append(key)
-            selected_keys = matched_keys[:4] if matched_keys else list(DEFAULT_GIFT_SLOTS)
+            if matched_keys:
+                selected_keys = matched_keys[:4]
+            elif is_occasion_or_bundle:
+                selected_keys = list(DEFAULT_GIFT_SLOTS)
 
         # Ensure any explicit user slot keyword not already included is prioritized
         for key, slot in SLOT_CATALOG.items():
@@ -480,7 +756,41 @@ class HybridPlannerService:
                 else:
                     selected_keys[-1] = key
 
-        # Keep slots well aligned with active categories if any exist, while keeping 2..4 slots
+        ordered: list[SlotDefinition] = [SLOT_CATALOG[key] for key in selected_keys]
+
+        # When user requests specific product(s)/category not in SLOT_CATALOG (e.g. "فستان كروشيه", "قهوة ومكسرات")
+        specific_clauses = cls._split_specific_clauses(message, preferences)
+        if not is_occasion_or_bundle:
+            if not ordered and specific_clauses:
+                custom_slots: list[SlotDefinition] = []
+                for idx, clause in enumerate(specific_clauses, start=1):
+                    clause_tokens = tuple(
+                        dict.fromkeys(
+                            tok
+                            for tok in _tokenize_arabic(clause)
+                            if tok not in NON_PRODUCT_STOPWORDS
+                        )
+                    )
+                    matched_cat_hints = tuple(
+                        normalize_arabic(cat.name)
+                        for cat in active_categories
+                        if any(tok in normalize_arabic(cat.name) for tok in clause_tokens)
+                    )
+                    custom_slots.append(
+                        SlotDefinition(
+                            slot_key=f"custom_item_{idx}",
+                            slot_label=clause,
+                            keywords=clause_tokens,
+                            category_hints=matched_cat_hints,
+                            is_custom=True,
+                        )
+                    )
+                return custom_slots[:4]
+
+            if ordered:
+                return ordered[:4]
+
+        # For multi-slot occasion bundles, sort by category alignment and pad only if needed
         cat_names_norm = " ".join(
             normalize_arabic(cat.name) for cat in active_categories
         )
@@ -489,8 +799,7 @@ class HybridPlannerService:
         )
         available_space = f"{cat_names_norm} {candidate_cats_norm}".strip()
 
-        ordered = [SLOT_CATALOG[key] for key in selected_keys]
-        if available_space:
+        if available_space and ordered:
             ordered.sort(
                 key=lambda s: any(
                     hint in available_space
@@ -499,22 +808,33 @@ class HybridPlannerService:
                 reverse=True,
             )
 
-        return ordered[:4] if len(ordered) >= 2 else [
-            SLOT_CATALOG[k] for k in DEFAULT_GIFT_SLOTS[:2]
-        ]
+        if is_occasion_or_bundle and len(ordered) < 2:
+            existing_keys = {s.slot_key for s in ordered}
+            for fallback_key in DEFAULT_GIFT_SLOTS:
+                if fallback_key not in existing_keys:
+                    ordered.append(SLOT_CATALOG[fallback_key])
+                    existing_keys.add(fallback_key)
+                if len(ordered) >= 2:
+                    break
+
+        if not ordered:
+            return [SLOT_CATALOG[k] for k in DEFAULT_GIFT_SLOTS[:2]]
+
+        return ordered[:4]
 
     @staticmethod
     def _extract_query_terms(
         occasion: str,
         message: str,
         preferences: list[str],
+        extra_terms: list[str] | None = None,
     ) -> set[str]:
-        raw = normalize_arabic(" ".join([occasion, message, *preferences]))
-        tokens = {
-            token
-            for token in re.split(r"[\s،,;:.!?()\[\]\"'\-]+", raw)
-            if len(token) >= 2
-        }
+        parts = [occasion, message, *preferences, *(extra_terms or ())]
+        tokens: set[str] = set()
+        for part in parts:
+            for tok in _tokenize_arabic(part):
+                if tok not in NON_PRODUCT_STOPWORDS:
+                    tokens.add(tok)
         return tokens
 
     @staticmethod
@@ -526,17 +846,62 @@ class HybridPlannerService:
         text = normalize_arabic(
             f"{candidate.name} {candidate.description} {candidate.category_name}"
         )
+        text_tokens = _tokenize_arabic(text)
         cat_norm = normalize_arabic(candidate.category_name)
+        cat_tokens = _tokenize_arabic(cat_norm)
 
-        slot_hits = sum(1 for kw in slot.keywords if kw in text)
-        cat_hits = sum(1 for hint in slot.category_hints if hint in cat_norm)
-        pref_hits = sum(1 for term in query_terms if term in text)
+        slot_hits = 0
+        fuzzy_slot_hits = 0
+        for kw in slot.keywords:
+            kw_norm = normalize_arabic(kw)
+            if not kw_norm:
+                continue
+            if kw_norm in text or kw_norm in text_tokens:
+                slot_hits += 1
+            elif _fuzzy_token_match(kw_norm, text_tokens):
+                fuzzy_slot_hits += 1
 
-        if slot_hits == 0 and cat_hits == 0:
+        cat_hits = 0
+        for hint in slot.category_hints:
+            hint_norm = normalize_arabic(hint)
+            if hint_norm and (hint_norm in cat_norm or hint_norm in cat_tokens):
+                cat_hits += 1
+
+        pref_hits = 0
+        fuzzy_pref_hits = 0
+        for term in query_terms:
+            if term in text or term in text_tokens:
+                pref_hits += 1
+            elif _fuzzy_token_match(term, text_tokens):
+                fuzzy_pref_hits += 1
+
+        if (
+            slot_hits == 0
+            and fuzzy_slot_hits == 0
+            and cat_hits == 0
+            and pref_hits == 0
+            and fuzzy_pref_hits == 0
+        ):
             return 0.0
 
-        score = min(1.0, 0.35 + 0.18 * slot_hits + 0.22 * cat_hits + 0.12 * pref_hits)
-        return score
+        # Prioritize explicit slot/category matches when available, while never dropping
+        # genuine user-query or fuzzy matches outside the static SLOT_CATALOG.
+        if slot_hits > 0 or cat_hits > 0 or fuzzy_slot_hits > 0:
+            score = min(
+                1.0,
+                0.35
+                + 0.18 * slot_hits
+                + 0.10 * fuzzy_slot_hits
+                + 0.22 * cat_hits
+                + 0.12 * pref_hits
+                + 0.06 * fuzzy_pref_hits,
+            )
+            return score
+
+        return min(
+            0.92,
+            0.30 + 0.16 * pref_hits + 0.12 * fuzzy_pref_hits,
+        )
 
     @staticmethod
     def _classify_geo_priority(
@@ -662,11 +1027,58 @@ class HybridPlannerService:
         return total, "، ".join(reasons)
 
     @staticmethod
+    def _inter_store_proximity_bonus(
+        picked: dict[str, tuple[PlannerCandidate, float, str, str]],
+        used_stores: set[int],
+    ) -> float:
+        """مكافأة التكتل الجغرافي وتقليل المسافة البينية بين المتاجر المختارة لتقليل تكلفة التوصيل."""
+        entries = list(picked.values())
+        count = len(entries)
+        if count <= 1:
+            return 0.0
+
+        same_store_consolidation = 0.025 * (count - len(used_stores))
+        pair_proximities: list[float] = []
+
+        for idx in range(count):
+            cand_a = entries[idx][0]
+            for jdx in range(idx + 1, count):
+                cand_b = entries[jdx][0]
+                if cand_a.store_id == cand_b.store_id:
+                    pair_proximities.append(1.0)
+                    continue
+
+                dist_km = _haversine_km(
+                    cand_a.store_latitude,
+                    cand_a.store_longitude,
+                    cand_b.store_latitude,
+                    cand_b.store_longitude,
+                )
+                if dist_km is not None:
+                    pair_proximities.append(math.exp(-dist_km / 5.0))
+                elif (
+                    cand_a.store_district_id is not None
+                    and cand_a.store_district_id == cand_b.store_district_id
+                ):
+                    pair_proximities.append(0.75)
+                elif (
+                    cand_a.store_governorate_id is not None
+                    and cand_a.store_governorate_id == cand_b.store_governorate_id
+                ):
+                    pair_proximities.append(0.35)
+                else:
+                    pair_proximities.append(0.0)
+
+        avg_proximity = sum(pair_proximities) / max(1, len(pair_proximities))
+        return same_store_consolidation + (0.06 * avg_proximity)
+
+    @classmethod
     def _optimize_bundle(
+        cls,
         slot_pools: list[tuple[SlotDefinition, list[tuple[PlannerCandidate, float, str, str]]]],
         budget: Decimal,
     ) -> dict[str, tuple[PlannerCandidate, float, str, str]]:
-        """اختيار أفضل توليفة من العناصر لا تتجاوز الميزانية وتوازن بين العدد والتنوع والقرب."""
+        """اختيار أفضل توليفة من العناصر لا تتجاوز الميزانية وتوازن بين العدد والتنوع والتكتل الجغرافي."""
         options_per_slot: list[list[tuple[str, tuple[PlannerCandidate, float, str, str] | None]]] = []
         for slot, pool in slot_pools:
             choices: list[tuple[str, tuple[PlannerCandidate, float, str, str] | None]] = [
@@ -711,11 +1123,11 @@ class HybridPlannerService:
 
             filled_count = len(picked)
             distinct_categories = len(used_categories)
-            diversity_bonus = 0.02 * len(used_stores) if filled_count > 1 else 0.0
+            geo_cluster_bonus = cls._inter_store_proximity_bonus(picked, used_stores)
             candidate_key = (
                 filled_count,
                 distinct_categories,
-                round(score_sum + diversity_bonus, 6),
+                round(score_sum + geo_cluster_bonus, 6),
                 -total_cost,
             )
 
@@ -763,6 +1175,7 @@ class HybridPlannerService:
         total_spent: Decimal,
         budget: Decimal,
         currency: str,
+        welcome_note: str = "",
     ) -> str:
         if not selected_items:
             return (
@@ -794,7 +1207,10 @@ class HybridPlannerService:
         if unfilled_slots:
             parts.append(f"وتبقّى {len(unfilled_slots)} عناصر غير مغطاة ضمن الميزانية")
 
-        return "، ".join(parts) + "."
+        factual_summary = "، ".join(parts) + "."
+        if welcome_note:
+            return f"{welcome_note} {factual_summary}"
+        return factual_summary
 
 
 _planner_service = HybridPlannerService()

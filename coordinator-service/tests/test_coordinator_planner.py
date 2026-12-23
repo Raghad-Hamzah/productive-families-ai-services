@@ -10,6 +10,7 @@ from app import create_app
 @pytest.fixture()
 def client(monkeypatch):
     monkeypatch.delenv("AI_INTERNAL_TOKEN", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     app = create_app()
     app.config.update(TESTING=True)
     with app.test_client() as test_client:
@@ -465,6 +466,8 @@ def test_swap_excludes_target_and_excluded_ids_and_respects_budget_and_category(
 def test_internal_auth_protects_plan_and_swap_and_allows_both_health_paths(
     monkeypatch,
 ):
+    monkeypatch.delenv("AI_INTERNAL_TOKEN", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     monkeypatch.setenv("AI_INTERNAL_TOKEN", "demo-secret-key")
     app = create_app()
     app.config.update(TESTING=True)
@@ -504,3 +507,316 @@ def test_internal_auth_protects_plan_and_swap_and_allows_both_health_paths(
             json=swap_payload,
             headers={"X-Internal-Service-Key": "demo-secret-key"},
         ).status_code == 200
+
+
+def test_plan_matches_custom_user_items_outside_static_catalog_without_forcing_gifts(client):
+    candidates = [
+        make_candidate(
+            701,
+            "فستان كروشيه يدوي",
+            8,
+            "ملابس وأزياء منزلية",
+            21,
+            "خيط وإبرة",
+            "9500.00",
+            description="مشغول يدويًا بخيوط قطنية ناعمة",
+        ),
+        make_candidate(
+            702,
+            "قهوة يمنية محمصة",
+            9,
+            "مشروبات وبن",
+            22,
+            "محمصة البن",
+            "4500.00",
+            description="بن يمني فاخر مع مكسرات الضيافة",
+        ),
+        make_candidate(
+            703,
+            "بخور عدني فاخر",
+            3,
+            "العناية والجمال",
+            23,
+            "دار الطيب",
+            "6000.00",
+        ),
+    ]
+
+    res_crochet = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "أريد فستان كروشيه",
+            "budget": "15000.00",
+            "currency": "YER",
+            "target_location": {"governorate_id": 1, "district_id": 3},
+            "active_categories": [
+                {"id": 8, "name": "ملابس وأزياء منزلية"},
+                {"id": 9, "name": "مشروبات وبن"},
+            ],
+            "candidates": candidates,
+        },
+    )
+    assert res_crochet.status_code == 200
+    crochet_data = res_crochet.get_json()
+    assert crochet_data["planning_mode"] == "constraint-solver-fallback"
+    assert [item["product_id"] for item in crochet_data["selected_items"]] == [701]
+    assert crochet_data["unfilled_slots"] == []
+
+    res_coffee = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "أريد قهوة ومكسرات",
+            "budget": "10000.00",
+            "currency": "YER",
+            "target_location": {"governorate_id": 1, "district_id": 3},
+            "candidates": candidates,
+        },
+    )
+    assert res_coffee.status_code == 200
+    coffee_data = res_coffee.get_json()
+    selected_ids = [item["product_id"] for item in coffee_data["selected_items"]]
+    assert 702 in selected_ids
+    assert 703 not in selected_ids
+    assert all(slot["slot_key"] not in {"gifts", "fragrance"} for slot in coffee_data["unfilled_slots"])
+
+
+def test_plan_fuzzy_matches_typos_and_does_not_force_gifts_on_grape_leaves(client):
+    candidates = [
+        make_candidate(
+            710,
+            "ورق عنب بدبس الرمان",
+            4,
+            "الأغذية المنزلية",
+            30,
+            "مطبخ الأسرة",
+            "5000.00",
+            description="طازج وحامض منزلي",
+        ),
+        make_candidate(
+            711,
+            "معمول بالتمر الفاخر",
+            1,
+            "حلويات ومخبوزات",
+            31,
+            "مخبز البيت",
+            "3500.00",
+        ),
+    ]
+
+    response = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "ابحث عن ورق عنب لذيذ",
+            "budget": "8000.00",
+            "currency": "YER",
+            "candidates": candidates,
+        },
+    )
+    assert response.status_code == 200
+    data = response.get_json()
+    assert [item["product_id"] for item in data["selected_items"]] == [710]
+    assert data["unfilled_slots"] == []
+
+    typo_response = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "أريد فستان كروشه",
+            "budget": "12000.00",
+            "currency": "YER",
+            "candidates": [
+                make_candidate(
+                    712,
+                    "فستان كروشيه يدوي",
+                    8,
+                    "ملابس وأزياء منزلية",
+                    32,
+                    "خيط وإبرة",
+                    "9500.00",
+                )
+            ],
+        },
+    )
+    assert typo_response.status_code == 200
+    typo_data = typo_response.get_json()
+    assert [item["product_id"] for item in typo_data["selected_items"]] == [712]
+
+
+def test_plan_prefers_spatially_clustered_stores_over_distant_scattered_stores(client):
+    # Target at (15.320, 44.200) inside district 10. Store A at exact same spot.
+    # Store B (close cluster, ~0.2km from Store A) vs Store C (far edge of district, ~18km from Store A).
+    candidates = [
+        make_candidate(
+            801,
+            "كيكة مناسبة فاخرة",
+            1,
+            "حلويات ومخبوزات",
+            41,
+            "مخبز أ",
+            "8000.00",
+            district_id=10,
+            governorate_id=1,
+            latitude="15.320000",
+            longitude="44.200000",
+            likes_count=10,
+        ),
+        make_candidate(
+            802,
+            "صندوق هدية متناسق",
+            2,
+            "هدايا وتغليف",
+            42,
+            "متجر قريب جغرافيا",
+            "7000.00",
+            district_id=10,
+            governorate_id=1,
+            latitude="15.321000",
+            longitude="44.201000",
+            likes_count=10,
+        ),
+        make_candidate(
+            803,
+            "صندوق هدية متناسق",
+            2,
+            "هدايا وتغليف",
+            43,
+            "متجر بعيد متفرق",
+            "7000.00",
+            district_id=10,
+            governorate_id=1,
+            latitude="15.480000",
+            longitude="44.200000",
+            likes_count=10,
+        ),
+    ]
+
+    response = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "تخرج",
+            "message": "تنسيق هدية وكيك تخرج",
+            "budget": "20000.00",
+            "currency": "YER",
+            "target_location": {
+                "governorate_id": 1,
+                "district_id": 10,
+                "latitude": "15.320000",
+                "longitude": "44.200000",
+            },
+            "candidates": candidates,
+        },
+    )
+    assert response.status_code == 200
+    selected_ids = {item["product_id"] for item in response.get_json()["selected_items"]}
+    assert selected_ids == {801, 802}
+
+
+def test_plan_uses_gemini_intent_extractor_and_falls_back_gracefully_on_failure(
+    client,
+    monkeypatch,
+):
+    from services import gemini_service as gemini_module
+    from services import planner_service as planner_module
+
+    candidates = [
+        make_candidate(
+            901,
+            "ثوب كروشيه مصنوع باليد",
+            8,
+            "ملابس تراثية",
+            51,
+            "حرفية البيت",
+            "9000.00",
+            description="تطريز يدوي فاخر لحفلات التخرج",
+        ),
+        make_candidate(
+            902,
+            "تورتة تخرج باللوتس",
+            1,
+            "حلويات ومخبوزات",
+            52,
+            "حلويات الأمل",
+            "6000.00",
+        ),
+    ]
+
+    mock_intent = gemini_module.GeminiPlannerIntent(
+        occasion_title="حفلة تخرج",
+        is_specific_item_request=False,
+        slots=[
+            gemini_module.GeminiPlanSlot(
+                slot_key="sweets",
+                slot_label="كيك وحلويات التخرج",
+                keywords=["تورته", "كيك", "لوتس"],
+                category_hints=["حلويات"],
+            ),
+            gemini_module.GeminiPlanSlot(
+                slot_key="outfit_craft",
+                slot_label="مشغولات وكروشيه التخرج",
+                keywords=["كروشيه", "ثوب", "تطريز"],
+                category_hints=["ملابس", "تراثيه"],
+            ),
+        ],
+        expanded_terms=["تخرج", "فرحه", "يدوي"],
+        welcome_summary="اخترنا لكِ باقة تخرج متكاملة تجمع بين الحلى والمشغولات اليدوية.",
+    )
+
+    monkeypatch.setattr(
+        planner_module,
+        "extract_plan_intent_with_gemini",
+        lambda **kwargs: mock_intent,
+    )
+
+    hybrid_res = client.post(
+        "/api/v1/coordinator/plan",
+        json={
+            "occasion": "",
+            "message": "أجهز لحفلة تخرج لبنت مع لمسة تراثية",
+            "budget": "18000.00",
+            "currency": "YER",
+            "candidates": candidates,
+        },
+    )
+    assert hybrid_res.status_code == 200
+    hybrid_data = hybrid_res.get_json()
+    assert hybrid_data["planning_mode"] == "hybrid-gemini+solver"
+    assert hybrid_data["occasion"] == "حفلة تخرج"
+    assert "اخترنا لكِ باقة تخرج متكاملة" in hybrid_data["summary"]
+    assert {item["product_id"] for item in hybrid_data["selected_items"]} == {901, 902}
+
+    # Now verify real extract_plan_intent_with_gemini falls back cleanly on timeout/error
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key-for-timeout")
+    monkeypatch.setenv("LLM_MODEL_NAME", "gemini-2.5-flash")
+
+    class _TimeoutLLM:
+        def invoke(self, messages):
+            raise TimeoutError("Gemini request timed out")
+
+    monkeypatch.setattr(
+        gemini_module,
+        "_get_planner_structured_llm",
+        lambda api_key, model_name: _TimeoutLLM(),
+    )
+    assert (
+        gemini_module.extract_plan_intent_with_gemini(
+            occasion="تخرج",
+            message="تنسيق تخرج",
+            preferences=[],
+            active_categories=[],
+        )
+        is None
+    )
+
+
+def test_non_json_body_returns_uniform_400_instead_of_415(client):
+    res = client.post(
+        "/api/v1/coordinator/plan",
+        data="not-json",
+        content_type="text/plain",
+    )
+    assert res.status_code == 400
+    data = res.get_json()
+    assert data["code"] == "invalid_request"
