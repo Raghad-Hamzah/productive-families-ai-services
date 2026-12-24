@@ -126,13 +126,14 @@ POST /api/v1/analytics/platform-insights
 GET  /health
 GET  /api/v1/coordinator/health
 POST /api/v1/coordinator/transcribe
+POST /api/v1/coordinator/speak
 POST /api/v1/coordinator/chat
 POST /api/v1/coordinator/plan
 POST /api/v1/coordinator/swap
 POST /api/v1/coordinator/respond
 ```
 
-تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) مع تفريغ الصوت باللهجة العربية (`POST /api/v1/coordinator/transcribe`) عبر Gemini Multimodal بحد أقصى `10 MB`، ونقطة الحوار الطبيعي التفاعلي (`POST /api/v1/coordinator/chat`) التي تدعم أيضًا صورة الإلهام (`image_base64` و`image_mime_type`)، وتعزيز النتائج المتشابهة بصريًا (`visually_matched_product_ids`)، ومراعاة عدد الضيوف (`guest_count`)، وتقدير خيارات ميزانية حقيقية من أسعار الكتالوج (`budget_options`) عند غياب الميزانية، إلى جانب التخطيط المالي والجغرافي (`POST /api/v1/coordinator/plan`) والتكتل المكاني (`same_district` > `same_governorate` > `other` + `Haversine`) والاستبدال الذكي (`POST /api/v1/coordinator/swap`) حتميًا من `candidates` فقط دون اختراع منتجات أو أسعار، مع التراجع الآمن (`fallback`) عند تعذر النموذج والحفاظ على التوافق الخلفي لمسار `respond` في `v0.4`.
+تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) مع تفريغ الصوت باللهجة العربية (`POST /api/v1/coordinator/transcribe`) عبر Gemini Multimodal بحد أقصى `10 MB`، والنطق العربي العصبي (`POST /api/v1/coordinator/speak`) عبر `edge-tts`، ونقطة الحوار الطبيعي التفاعلي (`POST /api/v1/coordinator/chat`) التي تجيب عن استفسارات منصة «نتاج» وتدعم صورة الإلهام ومطابقتها مباشرة مع ملخص الكتالوج (`matched_product_ids`)، وتعزيز النتائج المتشابهة بصريًا (`visually_matched_product_ids`)، ومراعاة عدد الضيوف (`guest_count`)، وتقدير خيارات ميزانية حقيقية (`budget_options`) عند غياب الميزانية، وإرجاع أقرب البدائل برسالة واضحة عند عدم توفر تطابق تام.
 
 ## الأسرار ومتغيرات البيئة
 
@@ -150,7 +151,7 @@ POST /api/v1/coordinator/respond
 Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 30 passed
-Coordinator: 79 passed, 1 warning
+Coordinator: 87 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.

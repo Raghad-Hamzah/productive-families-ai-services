@@ -93,6 +93,64 @@ _BUDGET_COMPLEMENT_SUGGESTIONS: tuple[str, ...] = (
     "استخدم العملة بالريال السعودي",
 )
 
+_PLATFORM_INQUIRY_SUGGESTIONS: tuple[str, ...] = (
+    "كيف أفتح متجرًا وأوثّقه؟",
+    "ما طرق الدفع والعملات المدعومة؟",
+    "ما التصنيفات المتاحة في المنصة؟",
+    "نسّق لي باقة مناسبة",
+)
+
+_PLATFORM_INQUIRY_PATTERNS: tuple[str, ...] = (
+    "منصه نتاج",
+    "عن نتاج",
+    "ما هي نتاج",
+    "ماهو نتاج",
+    "ايش نتاج",
+    "وش نتاج",
+    "افتح متجر",
+    "فتح متجر",
+    "انشاء متجر",
+    "انشئ متجر",
+    "اسجل تاجر",
+    "وثق",
+    "توثيق",
+    "وثائق",
+    "حساب بنكي",
+    "تحويل بنكي",
+    "طرق الدفع",
+    "وسائل الدفع",
+    "عند الاستلام",
+    "العملات",
+    "عمله",
+    "التصنيفات",
+    "الفئات المتاحه",
+    "خريطه المتاجر",
+    "استخدم الخريطه",
+    "الخريطه",
+    "@username",
+    "معرف المتجر",
+    "اكتشف",
+    "الحملات الموسميه",
+    "التوصيات الذكيه",
+    "نشاطات المتجر",
+    "الاحصائيات",
+    "مزايا المنسق",
+    "المكالمه الحيه",
+    "الاملاء الصوتي",
+    "حفظ المحادثات",
+)
+
+_BUNDLE_COMMAND_PATTERNS: tuple[str, ...] = (
+    "نسق لي",
+    "جهز لي",
+    "رتب لي",
+    "اعمل لي باقه",
+    "سوي لي باقه",
+    "اريد باقه",
+    "ابغى باقه",
+    "بميزانيه",
+)
+
 _ARABIC_TO_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _GUEST_COUNT_PATTERN = re.compile(
     r"(?:لـ|ل|عدد|حوالي|نحو)?\s*(\d{1,4})\s*(?:شخص|اشخاص|أشخاص|ضيف|ضيوف|نفر|انفار|أنفار|فرد|افراد|أفراد|مدعو|مدعوين|معزوم|معازيم)"
@@ -122,6 +180,97 @@ class CoordinatorChatService:
     def _is_greeting_message(message: str) -> bool:
         norm = normalize_arabic(message)
         return any(normalize_arabic(token) in norm for token in _GREETING_TOKENS)
+
+    @staticmethod
+    def _is_platform_inquiry(message: str) -> bool:
+        """تمييز أسئلة الاستفسار العامة عن خدمات منصة نتاج لتجنب إجبار العميل على بدء باقة."""
+        norm = normalize_arabic(message)
+        lowered = message.lower()
+        if any(normalize_arabic(pat) in norm for pat in _BUNDLE_COMMAND_PATTERNS):
+            return False
+        if CoordinatorService._extract_entities(message).budget is not None:
+            return False
+        if "@username" in lowered:
+            return True
+        if any(normalize_arabic(pat) in norm for pat in _PLATFORM_INQUIRY_PATTERNS):
+            return True
+        question_starters = ("كيف ", "ما هي ", "ماهو ", "ما ", "وش ", "ايش ", "هل يوجد ", "هل تدعم ", "هل يمكن ")
+        domain_topics = ("متجر", "تاجر", "تجار", "عروض", "منتجات", "حملات", "دفع", "توصيل", "توثيق", "تصنيف", "عمله")
+        return any(norm.startswith(normalize_arabic(q)) for q in question_starters) and any(
+            normalize_arabic(topic) in norm for topic in domain_topics
+        )
+
+    @staticmethod
+    def _build_platform_inquiry_fallback_reply(
+        message: str,
+        active_categories: list,
+    ) -> str:
+        """توليد إجابة دقيقة ومباشرة عن منصة نتاج في الوضع الاحتياطي عند تعذر Gemini."""
+        norm = normalize_arabic(message)
+        cat_names = [cat.name.strip() for cat in active_categories[:10] if getattr(cat, "name", "").strip()]
+
+        if any(k in norm for k in ("متجر", "توثيق", "وثق", "وثائق", "تاجر", "احصائيات", "توصيات", "تجار")):
+            return (
+                "في منصة نتاج يمكن للأسر المنتجة إنشاء متجر بسهولة من صفحة «حسابي»، "
+                "ثم توثيقه برفع وثائق التحقق المعتمدة وإضافة حسابات التحويل البنكي، "
+                "وبعدها رفع المنتجات وتحديد طرق الدفع والمشاركة في العروض والحملات الموسمية، "
+                "مع متابعة الإحصائيات والرسوم البيانية والتوصيات الذكية في تبويب «التوصيات ونشاطات المتجر»."
+            )
+        if any(k in norm for k in ("دفع", "استلام", "بنك", "عمله", "عملات")):
+            return (
+                "تدعم منصة نتاج الدفع عند الاستلام، والتحويل البنكي للمتاجر الموثقة حساباتها البنكية. "
+                "كما تدعم عملتي الريال اليمني والريال السعودي منفصلتين تمامًا دون خلط أو تحويل بينهما."
+            )
+        if any(k in norm for k in ("تصنيف", "فئات", "اقسام")):
+            cats_text = "، ".join(cat_names) if cat_names else "الحلويات والمعجنات، الهدايا، الزهور، العطور والبخور، والمشغولات اليدوية"
+            return (
+                f"التصنيفات المتاحة حاليًا في منصة نتاج تشمل: {cats_text}. "
+                "يمكنكِ تصفحها عبر قسم «اكتشف» أو البحث والفلترة بالمحافظة والمديرية ونطاق السعر."
+            )
+        if any(k in norm for k in ("خريطه", "@username", "معرف", "قريب", "بحث")):
+            return (
+                "تتيح خريطة المتاجر التفاعلية في نتاج تصفح الأسر المنتجة حسب الموقع والعثور على المتاجر الأقرب لموقعك، "
+                "بالإضافة إلى البحث مباشرة باسم المتجر أو المعرّف، مع الفلترة بالمحافظة والمديرية ونطاق السعر."
+            )
+        if any(k in norm for k in ("منسق", "صوت", "صوره", "مكالمه", "محادث")):
+            return (
+                "يوفر المنسق الذكي في نتاج حوارًا طبيعيًا لتنسيق الباقات ضمن ميزانيتك، "
+                "مع دعم الإملاء الصوتي والمكالمة الصوتية الحية، ورفع صورة الإلهام لمطابقتها مع منتجات الأسر، "
+                "وإمكانية تثبيت أو تبديل المنتجات وحفظ المحادثات السابقة للرجوع إليها."
+            )
+        return (
+            "«نتاج» هي منصة للأسر المنتجة تربط العملاء بمنتجات الأسر المحلية بدعم المنسق الذكي. "
+            "يمكن للعملاء التصفح عبر «اكتشف» والعروض والحملات الموسمية، والبحث عبر الخريطة التفاعلية "
+            "أو بالمحافظة والمديرية والسعر، والدفع عند الاستلام أو بالتحويل البنكي للمتاجر الموثقة "
+            "بعملتي الريال اليمني والسعودي منفصلتين. أخبريني إذا رغبتِ بتفاصيل أكثر عن أي ميزة أو بتنسيق باقة."
+        )
+
+    @staticmethod
+    def _build_candidates_summary(request: CoordinatorChatRequest) -> list[dict]:
+        """تجهيز ملخص مضغوط للمرشحين الحقيقيين ليتمكن Gemini من مطابقة صورة الإلهام والكتالوج مباشرة."""
+        visual_set = set(request.visually_matched_product_ids)
+        in_stock = [c for c in request.candidates if c.quantity > 0]
+        ordered = sorted(
+            in_stock,
+            key=lambda c: (
+                1 if c.product_id in visual_set else 0,
+                1 if c.has_active_offer else 0,
+                c.likes_count,
+                -c.product_id,
+            ),
+            reverse=True,
+        )
+        return [
+            {
+                "id": item.product_id,
+                "name": item.name[:80],
+                "category": item.category_name[:50],
+                "price": str(item.effective_price),
+                "currency": item.currency,
+                "description": (item.description or "")[:80],
+            }
+            for item in ordered[:40]
+        ]
 
     @staticmethod
     def _build_enriched_context_payload(request: CoordinatorChatRequest) -> dict:
@@ -534,12 +683,17 @@ class CoordinatorChatService:
         categories_list = [
             cat.model_dump(mode="json") for cat in request.active_categories
         ]
+        candidates_summary = self._build_candidates_summary(request)
+        deterministic_platform_inquiry = (
+            not request.image_base64 and self._is_platform_inquiry(request.message)
+        )
 
         gemini_turn = run_conversational_chat_with_gemini(
             message=request.message,
             history=request.history,
             context_payload=context_dict,
             active_categories=categories_list,
+            candidates_summary=candidates_summary,
             image_base64=request.image_base64,
             image_mime_type=request.image_mime_type,
         )
@@ -569,15 +723,21 @@ class CoordinatorChatService:
                     gemini_turn.removed_slot_keys,
                 )
             )
-            if request.visually_matched_product_ids:
-                refined_extracted.visually_matched_product_ids = list(
-                    dict.fromkeys(
-                        [
-                            *refined_extracted.visually_matched_product_ids,
-                            *request.visually_matched_product_ids,
-                        ]
-                    )
+            valid_candidate_ids = {c.product_id for c in request.candidates}
+            llm_matched_ids = [
+                pid for pid in gemini_turn.matched_product_ids if pid in valid_candidate_ids
+            ]
+            combined_visual_ids = list(
+                dict.fromkeys(
+                    [
+                        *refined_extracted.visually_matched_product_ids,
+                        *request.visually_matched_product_ids,
+                        *llm_matched_ids,
+                    ]
                 )
+            )
+            if combined_visual_ids:
+                refined_extracted.visually_matched_product_ids = combined_visual_ids
             if refined_extracted.guest_count is None and explicit_guest_count is not None:
                 refined_extracted.guest_count = explicit_guest_count
 
@@ -590,6 +750,12 @@ class CoordinatorChatService:
 
             has_existing_plan = bool(
                 request.context and request.context.current_plan_items
+            )
+            is_platform_question = (
+                (gemini_turn.is_platform_inquiry or deterministic_platform_inquiry)
+                and not request.image_base64
+                and not has_refinement
+                and refined_extracted.budget is None
             )
             has_valid_budget_currency = (
                 merged.budget is not None
@@ -629,7 +795,9 @@ class CoordinatorChatService:
                 )
                 or bool(request.image_base64)
             )
-            if has_existing_plan:
+            if is_platform_question:
+                should_plan = False
+            elif has_existing_plan:
                 should_plan = has_valid_budget_currency and (
                     gemini_turn.action == "plan"
                     or has_refinement
@@ -660,7 +828,9 @@ class CoordinatorChatService:
                     removed_slot_keys=removed_slots,
                     precomputed_intent=precomputed,
                 )
-                if plan_result.unfilled_slots and plan_result.selected_items:
+                if plan_result.nearest_match_used or not plan_result.selected_items:
+                    reply = plan_result.summary
+                elif plan_result.unfilled_slots and plan_result.selected_items:
                     first_missing = plan_result.unfilled_slots[0]
                     reply = f"{reply}\nملاحظة: {first_missing.reason}"
                 return CoordinatorChatResponse(
@@ -677,7 +847,8 @@ class CoordinatorChatService:
 
             budget_options: list[BudgetOption] = []
             if (
-                (merged.budget is None or merged.budget <= 0)
+                not is_platform_question
+                and (merged.budget is None or merged.budget <= 0)
                 and has_subject
                 and request.candidates
                 and (not self._is_greeting_message(request.message) or bool(request.image_base64))
@@ -693,7 +864,7 @@ class CoordinatorChatService:
                 extracted_context=merged,
                 plan=None,
                 suggested_replies=self._filter_non_duplicate_suggestions(
-                    gemini_turn.suggested_replies,
+                    gemini_turn.suggested_replies or (list(_PLATFORM_INQUIRY_SUGGESTIONS) if is_platform_question else None),
                     budget_options,
                     has_plan=has_existing_plan,
                 ),
@@ -721,6 +892,20 @@ class CoordinatorChatService:
             self._apply_deterministic_refinements(request, extracted, [])
         )
         merged = self._merge_contexts(request.context, refined_extracted)
+
+        if deterministic_platform_inquiry and not has_refinement and merged.budget is None:
+            return CoordinatorChatResponse(
+                action="chat",
+                reply=self._build_platform_inquiry_fallback_reply(
+                    request.message,
+                    request.active_categories,
+                ),
+                extracted_context=merged,
+                plan=None,
+                suggested_replies=list(_PLATFORM_INQUIRY_SUGGESTIONS),
+                budget_options=[],
+                source="fallback",
+            )
 
         if (
             merged.budget is not None

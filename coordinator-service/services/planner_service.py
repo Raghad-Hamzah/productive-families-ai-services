@@ -53,55 +53,78 @@ SLOT_CATALOG: dict[str, SlotDefinition] = {
             "كيك",
             "كيكه",
             "جاتو",
+            "جاتوه",
             "تورته",
+            "شوكولاته",
+            "شوكولا",
+            "شوكو",
             "حلويات",
+            "حلى",
+            "حلاوه",
             "معمول",
             "كنافه",
             "بقلاوه",
-            "شوكولاته",
             "تمر",
             "مخبوزات",
-            "حلى",
+            "دونات",
+            "كوكيز",
+            "كب كيك",
+            "تشيز",
         ),
-        category_hints=("حلويات", "مخبوزات", "ضيافه"),
+        category_hints=("حلويات", "كيك", "مخبوزات", "ضيافه"),
     ),
     "flowers_decor": SlotDefinition(
         slot_key="flowers_decor",
-        slot_label="زهور وتوزيعات",
+        slot_label="زهور وتنسيق وديكور",
         keywords=(
             "ورد",
             "زهور",
             "باقه",
+            "بوكيه",
             "توزيعات",
             "تنسيق",
             "شموع",
             "شمع",
             "زينه",
             "تزيين",
+            "ديكور",
+            "ديكورات",
             "ثيم",
             "ثيمات",
+            "صاله",
+            "كوشه",
+            "فوانيس",
+            "بالونات",
         ),
-        category_hints=("زهور", "ورود", "هدايا", "تغليف"),
+        category_hints=("زهور", "ورود", "ديكور", "زينه", "هدايا", "تغليف"),
     ),
     "gifts": SlotDefinition(
         slot_key="gifts",
-        slot_label="هدايا وتغليف",
+        slot_label="هدايا ومشغولات يدوية",
         keywords=(
             "هديه",
             "هدايا",
             "تغليف",
             "صندوق",
             "بوكس",
+            "دبدوب",
+            "كوب",
             "تطريز",
+            "كروشيه",
+            "كروشه",
+            "صوف",
             "مسبحه",
             "مسابح",
             "اكسسوار",
             "ساعه",
             "حرف",
             "يدوي",
+            "مشغولات",
             "مفرش",
+            "فستان",
+            "عبايه",
         ),
-        category_hints=("هدايا", "حرف", "يدويه", "منسوجات", "ملابس"),
+        category_hints=("هدايا", "حرف", "يدويه", "كروشيه", "منسوجات", "ملابس"),
     ),
     "fragrance": SlotDefinition(
         slot_key="fragrance",
@@ -110,13 +133,17 @@ SLOT_CATALOG: dict[str, SlotDefinition] = {
             "بخور",
             "مبخره",
             "عود",
+            "دهن",
             "عطر",
             "عطور",
+            "مخلط",
+            "معطر",
             "مسك",
             "لبان",
             "صابون",
             "عنايه",
             "جمال",
+            "سبحه",
         ),
         category_hints=("عنايه", "جمال", "عطور", "بخور"),
     ),
@@ -129,17 +156,41 @@ SLOT_CATALOG: dict[str, SlotDefinition] = {
             "محاشي",
             "فطائر",
             "سمبوسه",
+            "كبه",
+            "مقبلات",
             "اكلات",
+            "مأكولات",
             "اغذيه",
             "منزليه",
             "عسل",
             "بهارات",
             "قهوه",
+            "فطور",
+            "سحور",
             "ضيافه",
             "تقديم",
         ),
-        category_hints=("اغذيه", "اطعمه", "مأكولات", "ضيافه"),
+        category_hints=("اغذيه", "اطعمه", "مأكولات", "معجنات", "ضيافه"),
     ),
+}
+
+
+_ARABIC_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("كيك", "كيكه", "تورته", "جاتو", "جاتوه"),
+    ("ورد", "زهور", "باقه", "بوكيه"),
+    ("بخور", "عود", "مبخره", "دخون"),
+    ("عطر", "عطور", "مخلط", "مسك", "معطر"),
+    ("سمبوسه", "معجنات", "فطائر", "موالح"),
+    ("محاشي", "ورق عنب", "ملفوف"),
+    ("هديه", "هدايا", "بوكس", "صندوق", "دبدوب"),
+    ("كروشيه", "كروشه", "صوف", "يدوي", "مشغولات"),
+    ("ديكور", "زينه", "تزيين", "ثيم", "ثيمات", "شموع"),
+    ("فستان", "جلابيه", "عبايه", "ملابس"),
+)
+_SYNONYM_LOOKUP: dict[str, tuple[str, ...]] = {
+    word: group
+    for group in _ARABIC_SYNONYM_GROUPS
+    for word in group
 }
 
 
@@ -566,16 +617,25 @@ class HybridPlannerService:
             ][:2]
             slot_pools.append((slot, (top_pool + cheapest_extra)[:DEFAULT_TOP_K_PER_SLOT]))
 
-        # Never return selected_items=[] easily if affordable eligible candidates exist within budget
+        # Always select nearest available alternatives across slots when no exact catalog match exists
+        nearest_match_used = False
         if all(not pool for _, pool in slot_pools) and eligible_candidates and slots:
+            nearest_match_used = True
             fallback_pool: list[tuple[PlannerCandidate, float, str, str]] = []
             for candidate in eligible_candidates:
                 is_visual = candidate.product_id in visually_matched_set
                 geo_priority = self._classify_geo_priority(candidate, request.target_location)
+                cand_text = normalize_arabic(
+                    f"{candidate.name} {candidate.description} {candidate.category_name}"
+                )
+                partial_hits = sum(1 for tok in all_query_terms if tok and tok in cand_text)
+                loose_rel = min(0.55, 0.25 + 0.08 * partial_hits)
+                if is_visual:
+                    loose_rel = max(loose_rel, 0.55)
                 score, reason = self._score_candidate(
                     slot=slots[0],
                     candidate=candidate,
-                    relevance=0.55 if is_visual else 0.25,
+                    relevance=loose_rel,
                     geo_priority=geo_priority,
                     target_location=request.target_location,
                     budget=request.budget,
@@ -584,12 +644,31 @@ class HybridPlannerService:
                     visually_matched=is_visual,
                     guest_count=request.guest_count,
                 )
-                fallback_pool.append((candidate, score, geo_priority, reason))
+                fallback_pool.append(
+                    (
+                        candidate,
+                        score,
+                        geo_priority,
+                        f"أقرب خيار متوفر في الكتالوج، {reason}",
+                    )
+                )
             fallback_pool.sort(
                 key=lambda entry: (entry[1], -float(entry[0].effective_price)),
                 reverse=True,
             )
-            slot_pools[0] = (slot_pools[0][0], fallback_pool[:DEFAULT_TOP_K_PER_SLOT])
+            # Distribute closest distinct-category options across slots cleanly
+            slot_count_to_fill = min(len(slot_pools), max(1, min(3, len(fallback_pool))))
+            used_for_nearest: set[int] = set()
+            for slot_idx in range(slot_count_to_fill):
+                slot_def = slot_pools[slot_idx][0]
+                slot_specific = [
+                    entry for entry in fallback_pool if entry[0].product_id not in used_for_nearest
+                ]
+                if not slot_specific:
+                    slot_specific = fallback_pool
+                else:
+                    used_for_nearest.add(slot_specific[0][0].product_id)
+                slot_pools[slot_idx] = (slot_def, slot_specific[:DEFAULT_TOP_K_PER_SLOT])
 
         selected_by_slot = self._optimize_bundle(
             slot_pools=slot_pools,
@@ -640,6 +719,31 @@ class HybridPlannerService:
                     )
                 )
 
+        closest_over_budget: PlannerCandidate | None = None
+        if not selected_items:
+            same_curr_in_stock = [
+                cand
+                for cand in request.candidates
+                if cand.currency == request.currency
+                and cand.quantity > 0
+                and cand.product_id not in excluded_set
+            ]
+            if same_curr_in_stock:
+                matching_over = [
+                    cand
+                    for cand in same_curr_in_stock
+                    if any(
+                        self._slot_relevance(s, cand, all_query_terms) > 0
+                        for s in slots
+                    )
+                ]
+                pool_for_hint = matching_over or same_curr_in_stock
+                closest_over_budget = min(
+                    pool_for_hint,
+                    key=lambda c: (c.effective_price, c.product_id),
+                )
+
+        requested_label = (request.message or request.occasion or "طلبك").strip()[:80]
         summary = self._build_summary(
             occasion=resolved_occasion,
             selected_items=selected_items,
@@ -652,6 +756,9 @@ class HybridPlannerService:
             currency=request.currency,
             welcome_note=welcome_note,
             guest_count=request.guest_count,
+            nearest_match_used=nearest_match_used,
+            requested_label=requested_label,
+            closest_over_budget=closest_over_budget,
         )
 
         return CoordinatorPlanResponse(
@@ -660,6 +767,7 @@ class HybridPlannerService:
             selected_items=selected_items,
             unfilled_slots=unfilled_slots,
             planning_mode=planning_mode,
+            nearest_match_used=nearest_match_used,
             source="coordinator-service",
         )
 
@@ -992,6 +1100,9 @@ class HybridPlannerService:
             for tok in _tokenize_arabic(part):
                 if tok not in NON_PRODUCT_STOPWORDS:
                     tokens.add(tok)
+                    for syn in _SYNONYM_LOOKUP.get(tok, ()):
+                        if syn not in NON_PRODUCT_STOPWORDS:
+                            tokens.add(syn)
         return tokens
 
     @staticmethod
@@ -1382,11 +1493,22 @@ class HybridPlannerService:
         currency: str,
         welcome_note: str = "",
         guest_count: int | None = None,
+        nearest_match_used: bool = False,
+        requested_label: str = "",
+        closest_over_budget: PlannerCandidate | None = None,
     ) -> str:
         if not selected_items:
+            if closest_over_budget is not None:
+                diff = max(Decimal("0"), closest_over_budget.effective_price - budget)
+                return (
+                    f"لا تتوفر حاليًا منتجات مطابقة تمامًا لـ «{requested_label or occasion}» "
+                    f"ضمن ميزانية {budget} {currency}، ولكن أقرب منتج متوفر مناسب هو "
+                    f"«{closest_over_budget.name}» بسعر {closest_over_budget.effective_price} {currency} "
+                    f"(بفارق {diff} {currency} فقط فوق الميزانية)."
+                )
             return (
-                f"لم يتم العثور على منتجات متاحة ضمن ميزانية {budget} {currency} "
-                f"لتنسيق «{occasion}»."
+                f"لا تتوفر حاليًا منتجات مطابقة تمامًا لـ «{requested_label or occasion}» "
+                f"ضمن ميزانية {budget} {currency} في الكتالوج."
             )
 
         distinct_stores = len({c.store_id for c in selected_candidates})
@@ -1416,6 +1538,12 @@ class HybridPlannerService:
             parts.append(f"وتبقّى {len(unfilled_slots)} عناصر غير مغطاة ضمن الميزانية")
 
         factual_summary = "، ".join(parts) + "."
+        if nearest_match_used:
+            label = requested_label or occasion
+            factual_summary = (
+                f"لا تتوفر حاليًا منتجات مطابقة تمامًا لـ «{label}»، ولكن هذه أقرب المنتجات "
+                f"المتوفرة المناسبة لطلبك: {factual_summary}"
+            )
         if guest_count is not None and guest_count > 1:
             low_stock_items = [c for c in selected_candidates if c.quantity < guest_count]
             if low_stock_items:
@@ -1423,7 +1551,7 @@ class HybridPlannerService:
                     f" ملاحظة توفر الكمية: بعض المنتجات المختارة تتوفر بكمية أقل من {guest_count} "
                     "وحدة، يُرجى التأكد من حجم التقديم أو التواصل مع الأسرة عند الطلب."
                 )
-        if welcome_note:
+        if welcome_note and not nearest_match_used:
             return f"{welcome_note} {factual_summary}"
         return factual_summary
 

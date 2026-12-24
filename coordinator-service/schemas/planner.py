@@ -199,6 +199,7 @@ class CoordinatorPlanResponse(BaseModel):
         "hybrid-gemini+solver",
         "constraint-solver-fallback",
     ] = "constraint-solver-fallback"
+    nearest_match_used: bool = False
     source: Literal["coordinator-service"] = "coordinator-service"
 
 
@@ -461,3 +462,25 @@ class CoordinatorTranscribeResponse(BaseModel):
 
     text: str
     source: Literal["gemini"] = "gemini"
+
+
+class CoordinatorSpeakRequest(BaseModel):
+    """طلب تحويل رد المنسق العربي إلى ملف صوتي واضح."""
+
+    text: str = Field(min_length=1, max_length=4000)
+    voice: str | None = Field(default=None, max_length=64)
+
+    @field_validator("text", "voice", mode="before")
+    @classmethod
+    def strip_speak_fields(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @model_validator(mode="after")
+    def require_non_empty_text(self) -> "CoordinatorSpeakRequest":
+        if not self.text:
+            raise ValueError("text is required")
+        if self.voice == "":
+            self.voice = None
+        return self
