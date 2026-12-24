@@ -21,13 +21,20 @@ docker compose -f docker-compose.dev.yml up -d --build coordinator
 ```text
 GET  /health
 GET  /api/v1/coordinator/health
+POST /api/v1/coordinator/transcribe
 POST /api/v1/coordinator/chat
 POST /api/v1/coordinator/plan
 POST /api/v1/coordinator/swap
 POST /api/v1/coordinator/respond
 ```
 
-عند ضبط `AI_INTERNAL_TOKEN`، تتطلب مسارات `chat` و`plan` و`swap` و`respond` تمرير الترويسة `X-Internal-Service-Key` وإلا تعيد `401 unauthorized`، بينما يبقى مسارا `/health` و`/api/v1/coordinator/health` متاحين لفحوص الجاهزية.
+عند ضبط `AI_INTERNAL_TOKEN`، تتطلب مسارات `transcribe` و`chat` و`plan` و`swap` و`respond` تمرير الترويسة `X-Internal-Service-Key` وإلا تعيد `401 unauthorized`، بينما يبقى مسارا `/health` و`/api/v1/coordinator/health` متاحين لفحوص الجاهزية.
+
+## تفريغ الصوت (`POST /api/v1/coordinator/transcribe`)
+
+- يستقبل `multipart/form-data` بحقل `audio` أو JSON (`audio_base64` و`mime_type`) بحد أقصى `10 MB` للصيغ الصوتية المدعومة (`webm`, `wav`, `mp3`/`mpeg`, `ogg`, `mp4`/`m4a`, `aac`, `flac`).
+- يستخدم Gemini Multimodal لتحويل الكلام باللهجة اليمنية والسعودية والفصحى إلى نص عربي دقيق.
+- يعيد `200 OK`: `{ "text": "...", "source": "gemini" }`، أو `400 invalid_request` للملف الفارغ/غير المدعوم/المتجاوز للحجم، أو `503 service_unavailable` عند تعذر الاتصال بـ Gemini.
 
 ## فحص الصحة
 
@@ -179,7 +186,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`70 passed`) عقود المحادثة التفاعلية وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
+تغطي الاختبارات (`79 passed`) عقود تفريغ الصوت (`/transcribe`)، المحادثة التفاعلية ودعم صورة الإلهام وتعزيز `visually_matched_product_ids` ومراعاة `guest_count` وتقدير `budget_options` من أسعار الكتالوج، وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`) والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
 
 ## الأعمال المؤجلة (`v0.5`)
 

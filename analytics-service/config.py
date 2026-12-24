@@ -2,6 +2,10 @@
 
 import os
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 
 ANALYTICS_TIMEOUT = int(
     os.getenv("ANALYTICS_TIMEOUT", "30")
@@ -10,6 +14,11 @@ ANALYTICS_TIMEOUT = int(
 SUMMARY_MODEL_NAME = os.getenv(
     "SUMMARY_MODEL_NAME",
     "pending-model",
+)
+
+GOOGLE_API_KEY = os.getenv(
+    "GOOGLE_API_KEY",
+    "",
 )
 
 FLASK_HOST = os.getenv(

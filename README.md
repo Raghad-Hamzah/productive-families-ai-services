@@ -104,16 +104,17 @@ DELETE /api/v1/image-search/images/{product_image_id}
 
 ## Analytics Service
 
-تعمل الخدمة على المنفذ `5001`، وتستقبل مؤشرات حقيقية محسوبة من Django Backend ثم تنشئ توصيات منظمة باستخدام قواعد حتمية.
+تعمل الخدمة على المنفذ `5001`، وتستقبل مؤشرات حقيقية محسوبة من Django Backend ثم تنشئ ملخصًا تشخيصيًا وتوصيات منظمة للتاجر والإدارة عبر قواعد حتمية وصياغة اختيارية بـ Gemini (مع تحقق صارم يمنع اختلاق أي أرقام).
 
 المسارات الرئيسية:
 
 ```text
 GET  /api/v1/analytics/health
 POST /api/v1/analytics/merchant-insights
+POST /api/v1/analytics/platform-insights
 ```
 
-تشمل القواعد الحالية: `top_products`، `low_demand_products`، ارتفاع نسبة الرفض (`rejected_orders / total_orders >= 20%`) ومراجعة الطلبات المرفوضة، `active_products == 0`، `active_offers == 0`، `participating_campaigns == 0`، وتوصية افتراضية، مع رفض القيم السالبة أو المتعارضة (`400 invalid_metrics`) وفصل `SAR` و`YER` تمامًا.
+تشمل التحليلات: `top_products`، `low_demand_products`، ارتفاع نسبة الرفض (`rejected_orders / total_orders >= 20%`) ومراجعة الطلبات المرفوضة، `active_products == 0`، `active_offers == 0`، `participating_campaigns == 0`، تحويل الإعجابات إلى طلبات وعروض (`top_liked_products`, `total_likes`)، تنويع التصنيفات (`products_by_category`)، مقارنة التسعير بمتوسط التصنيف مع فصل `SAR` و`YER` تمامًا، استثمار المتابعين (`followers_count`)، وتوصيات الإدارة الشاملة (`/platform-insights`)، مع رفض القيم السالبة أو المتعارضة (`400 invalid_metrics`).
 
 ## Coordinator Service
 
@@ -124,13 +125,14 @@ POST /api/v1/analytics/merchant-insights
 ```text
 GET  /health
 GET  /api/v1/coordinator/health
+POST /api/v1/coordinator/transcribe
 POST /api/v1/coordinator/chat
 POST /api/v1/coordinator/plan
 POST /api/v1/coordinator/swap
 POST /api/v1/coordinator/respond
 ```
 
-تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) مع نقطة الحوار الطبيعي التفاعلي (`POST /api/v1/coordinator/chat` بنهج `Gemini-first` بدرجة حرارة `0.6`) الذي يرد طبيعيًا على التحيات والدردشة ويناقش العميل ثم يستدعي التخطيط المالي والجغرافي (`POST /api/v1/coordinator/plan`) والتكتل المكاني (`same_district` > `same_governorate` > `other` + `Haversine`) والاستبدال الذكي (`POST /api/v1/coordinator/swap`) حتميًا من `candidates` فقط دون اختراع منتجات أو أسعار، مع التراجع الآمن (`fallback`) عند تعذر النموذج والحفاظ على التوافق الخلفي لمسار `respond` في `v0.4`.
+تشغّل الخدمة محرك التنسيق الهجين (`hybrid-constraint-orchestrator-v1`) مع تفريغ الصوت باللهجة العربية (`POST /api/v1/coordinator/transcribe`) عبر Gemini Multimodal بحد أقصى `10 MB`، ونقطة الحوار الطبيعي التفاعلي (`POST /api/v1/coordinator/chat`) التي تدعم أيضًا صورة الإلهام (`image_base64` و`image_mime_type`)، وتعزيز النتائج المتشابهة بصريًا (`visually_matched_product_ids`)، ومراعاة عدد الضيوف (`guest_count`)، وتقدير خيارات ميزانية حقيقية من أسعار الكتالوج (`budget_options`) عند غياب الميزانية، إلى جانب التخطيط المالي والجغرافي (`POST /api/v1/coordinator/plan`) والتكتل المكاني (`same_district` > `same_governorate` > `other` + `Haversine`) والاستبدال الذكي (`POST /api/v1/coordinator/swap`) حتميًا من `candidates` فقط دون اختراع منتجات أو أسعار، مع التراجع الآمن (`fallback`) عند تعذر النموذج والحفاظ على التوافق الخلفي لمسار `respond` في `v0.4`.
 
 ## الأسرار ومتغيرات البيئة
 
@@ -147,8 +149,8 @@ POST /api/v1/coordinator/respond
 ```text
 Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
-Analytics: 25 passed
-Coordinator: 70 passed, 1 warning
+Analytics: 30 passed
+Coordinator: 79 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.

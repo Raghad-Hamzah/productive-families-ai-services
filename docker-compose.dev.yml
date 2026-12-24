@@ -55,7 +55,13 @@
     restart: unless-stopped
     ports:
       - "5001:5001"
+    env_file:
+      - path: ./analytics-service/.env
+        required: false
+      - path: ./coordinator-service/.env
+        required: false
     environment:
+      SUMMARY_MODEL_NAME: ${SUMMARY_MODEL_NAME:-gemini-flash-lite-latest}
       AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     healthcheck:
       test:

@@ -352,6 +352,7 @@ class HybridPlannerService:
                 active_categories=[
                     cat.model_dump(mode="json") for cat in request.active_categories
                 ],
+                guest_count=request.guest_count,
             )
         )
 
@@ -472,11 +473,13 @@ class HybridPlannerService:
                 if len(hit_slots) >= 2:
                     preferred_store_ids.add(sid)
 
+        visually_matched_set = set(request.visually_matched_product_ids)
         slot_pools: list[tuple[SlotDefinition, list[tuple[PlannerCandidate, float, str, str]]]] = []
         for slot in slots:
             if slot.slot_key in locked_slot_assignments:
                 locked_cand = locked_slot_assignments[slot.slot_key]
                 geo_priority = self._classify_geo_priority(locked_cand, request.target_location)
+                is_visual = locked_cand.product_id in visually_matched_set
                 relevance = max(0.75, self._slot_relevance(slot, locked_cand, all_query_terms))
                 score, reason = self._score_candidate(
                     slot=slot,
@@ -487,6 +490,8 @@ class HybridPlannerService:
                     budget=request.budget,
                     slot_count=len(slots),
                     price_mode=request.price_mode,
+                    visually_matched=is_visual,
+                    guest_count=request.guest_count,
                 )
                 slot_pools.append((slot, [(locked_cand, score, geo_priority, f"مثبّت بناءً على طلبك، {reason}")]))
                 continue
@@ -495,9 +500,12 @@ class HybridPlannerService:
             for candidate in eligible_candidates:
                 if candidate.product_id in locked_product_id_set:
                     continue
+                is_visual = candidate.product_id in visually_matched_set
                 relevance = self._slot_relevance(slot, candidate, all_query_terms)
                 if relevance <= 0.0:
                     continue
+                if is_visual:
+                    relevance = min(1.0, relevance + 0.15)
                 geo_priority = self._classify_geo_priority(
                     candidate,
                     request.target_location,
@@ -511,6 +519,8 @@ class HybridPlannerService:
                     budget=request.budget,
                     slot_count=len(slots),
                     price_mode=request.price_mode,
+                    visually_matched=is_visual,
+                    guest_count=request.guest_count,
                 )
                 scored_list.append((candidate, score, geo_priority, reason))
 
@@ -560,16 +570,19 @@ class HybridPlannerService:
         if all(not pool for _, pool in slot_pools) and eligible_candidates and slots:
             fallback_pool: list[tuple[PlannerCandidate, float, str, str]] = []
             for candidate in eligible_candidates:
+                is_visual = candidate.product_id in visually_matched_set
                 geo_priority = self._classify_geo_priority(candidate, request.target_location)
                 score, reason = self._score_candidate(
                     slot=slots[0],
                     candidate=candidate,
-                    relevance=0.25,
+                    relevance=0.55 if is_visual else 0.25,
                     geo_priority=geo_priority,
                     target_location=request.target_location,
                     budget=request.budget,
                     slot_count=len(slots),
                     price_mode=request.price_mode,
+                    visually_matched=is_visual,
+                    guest_count=request.guest_count,
                 )
                 fallback_pool.append((candidate, score, geo_priority, reason))
             fallback_pool.sort(
@@ -638,6 +651,7 @@ class HybridPlannerService:
             budget=request.budget,
             currency=request.currency,
             welcome_note=welcome_note,
+            guest_count=request.guest_count,
         )
 
         return CoordinatorPlanResponse(
@@ -1094,6 +1108,8 @@ class HybridPlannerService:
         swap_mode: bool = False,
         same_category: bool = False,
         price_mode: str = "balanced",
+        visually_matched: bool = False,
+        guest_count: int | None = None,
     ) -> tuple[float, str]:
         semantic_score = 0.36 * relevance
         if swap_mode and same_category:
@@ -1128,6 +1144,12 @@ class HybridPlannerService:
 
         verified_score = 0.06 if candidate.is_verified_store else 0.0
         likes_score = min(0.04, candidate.likes_count * 0.004)
+        visual_score = 0.24 if visually_matched else 0.0
+        stock_score = (
+            0.05
+            if (guest_count is not None and guest_count > 1 and candidate.quantity >= guest_count)
+            else 0.0
+        )
 
         budget_fit = 0.0
         if budget > 0:
@@ -1153,6 +1175,8 @@ class HybridPlannerService:
                 + offer_score
                 + verified_score
                 + likes_score
+                + visual_score
+                + stock_score
                 + budget_fit,
             ),
         )
@@ -1162,6 +1186,11 @@ class HybridPlannerService:
             reasons.append("بديل من نفس التصنيف ضمن الميزانية المتبقية")
         elif swap_mode:
             reasons.append("بديل متاح ضمن الميزانية المتبقية")
+
+        if visually_matched:
+            reasons.append("تشابه بصري مع صورة الإلهام")
+        if guest_count is not None and guest_count > 1 and candidate.quantity >= guest_count:
+            reasons.append("كمية متوفرة تغطي عدد الضيوف")
 
         if geo_priority == "same_district":
             reasons.append("متجر قريب في نفس المديرية")
@@ -1352,6 +1381,7 @@ class HybridPlannerService:
         budget: Decimal,
         currency: str,
         welcome_note: str = "",
+        guest_count: int | None = None,
     ) -> str:
         if not selected_items:
             return (
@@ -1376,6 +1406,8 @@ class HybridPlannerService:
         parts = [
             f"تم تنسيق باقة «{occasion}» من {len(selected_items)} منتجات عبر {distinct_stores} أسر منتجة بإجمالي {total_spent} {currency} من أصل {budget} {currency}"
         ]
+        if guest_count is not None and guest_count > 1:
+            parts.append(f"مع مراعاة عدد الضيوف ({guest_count} شخصًا)")
         if same_district_count:
             parts.append(f"مع أولوية القرب الجغرافي ({same_district_count} في نفس المديرية)")
         if offers_count:
@@ -1384,6 +1416,13 @@ class HybridPlannerService:
             parts.append(f"وتبقّى {len(unfilled_slots)} عناصر غير مغطاة ضمن الميزانية")
 
         factual_summary = "، ".join(parts) + "."
+        if guest_count is not None and guest_count > 1:
+            low_stock_items = [c for c in selected_candidates if c.quantity < guest_count]
+            if low_stock_items:
+                factual_summary += (
+                    f" ملاحظة توفر الكمية: بعض المنتجات المختارة تتوفر بكمية أقل من {guest_count} "
+                    "وحدة، يُرجى التأكد من حجم التقديم أو التواصل مع الأسرة عند الطلب."
+                )
         if welcome_note:
             return f"{welcome_note} {factual_summary}"
         return factual_summary
