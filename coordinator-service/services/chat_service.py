@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import re
 
 from schemas.planner import (
+    BudgetOption,
     ChatAccumulatedContext,
     ChatExtractedContext,
     CoordinatorChatRequest,
     CoordinatorChatResponse,
     CoordinatorPlanRequest,
     CoordinatorPlanResponse,
+    PlannerCandidate,
     TargetLocation,
 )
 from services.coordinator_service import (
@@ -82,6 +85,25 @@ _POST_PLAN_SUGGESTIONS: tuple[str, ...] = (
     "أضف صنف ضيافة",
     "غيّر أحد المنتجات",
 )
+
+_BUDGET_COMPLEMENT_SUGGESTIONS: tuple[str, ...] = (
+    "التنسيق داخل مدينتي أو مديريتي",
+    "ركّز على العروض النشطة",
+    "استخدم العملة بالريال اليمني",
+    "استخدم العملة بالريال السعودي",
+)
+
+_ARABIC_TO_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_GUEST_COUNT_PATTERN = re.compile(
+    r"(?:لـ|ل|عدد|حوالي|نحو)?\s*(\d{1,4})\s*(?:شخص|اشخاص|أشخاص|ضيف|ضيوف|نفر|انفار|أنفار|فرد|افراد|أفراد|مدعو|مدعوين|معزوم|معازيم)"
+)
+
+
+def _format_budget_number(value: Decimal) -> str:
+    quantized = value.quantize(Decimal("0.01"))
+    if quantized == quantized.to_integral_value():
+        return str(int(quantized))
+    return format(quantized.normalize(), "f")
 
 
 class CoordinatorChatService:
@@ -172,6 +194,16 @@ class CoordinatorChatService:
             if (reset or base_context is None)
             else base_context.price_mode
         )
+        base_visually_matched = (
+            []
+            if (reset or base_context is None)
+            else list(base_context.visually_matched_product_ids)
+        )
+        base_guest_count = (
+            None
+            if (reset or base_context is None)
+            else base_context.guest_count
+        )
 
         unlock_set = set(unlock_ids or ())
         newly_excluded = set(extracted.excluded_product_ids)
@@ -193,6 +225,12 @@ class CoordinatorChatService:
             if extracted.price_mode != "balanced"
             else base_price_mode
         )
+        merged_visually_matched = list(
+            dict.fromkeys([*base_visually_matched, *extracted.visually_matched_product_ids])
+        )
+        merged_guest_count = (
+            extracted.guest_count if extracted.guest_count is not None else base_guest_count
+        )
 
         return ChatExtractedContext(
             occasion=extracted.occasion or base_occasion,
@@ -208,7 +246,129 @@ class CoordinatorChatService:
             excluded_product_ids=merged_excluded,
             single_store_preferred=merged_single_store,
             price_mode=merged_price_mode,
+            visually_matched_product_ids=merged_visually_matched,
+            guest_count=merged_guest_count,
         )
+
+    @staticmethod
+    def _filter_non_duplicate_suggestions(
+        raw_suggestions: list[str] | None,
+        budget_options: list[BudgetOption],
+        *,
+        has_plan: bool,
+    ) -> list[str]:
+        """استبعاد نصوص budget_options.prompt من suggested_replies لمنع تكرار الأزرار."""
+        excluded_prompts = {opt.prompt.strip() for opt in budget_options if opt.prompt}
+        filtered: list[str] = []
+        for item in raw_suggestions or []:
+            text = str(item).strip()
+            if not text or text in excluded_prompts or len(text) > 70:
+                continue
+            if CoordinatorService._contains_sensitive_leak(text):
+                continue
+            if text not in filtered:
+                filtered.append(text)
+            if len(filtered) >= 4:
+                return filtered
+
+        fallback_pool = (
+            _BUDGET_COMPLEMENT_SUGGESTIONS
+            if budget_options
+            else (_POST_PLAN_SUGGESTIONS if has_plan else _PRE_PLAN_SUGGESTIONS)
+        )
+        for cand in fallback_pool:
+            if len(filtered) >= 2:
+                break
+            if cand not in excluded_prompts and cand not in filtered:
+                filtered.append(cand)
+        return filtered[:4]
+
+    @staticmethod
+    def _extract_guest_count(message: str) -> int | None:
+        normalized_digits = message.translate(_ARABIC_TO_ASCII_DIGITS)
+        match = _GUEST_COUNT_PATTERN.search(normalized_digits)
+        if not match:
+            return None
+        try:
+            count = int(match.group(1))
+        except ValueError:
+            return None
+        return count if 1 <= count <= 5000 else None
+
+    @staticmethod
+    def _estimate_budget_options(
+        *,
+        candidates: list[PlannerCandidate],
+        preferred_currency: str | None,
+    ) -> list[BudgetOption]:
+        """تقدير حتى 3 خيارات ميزانية حقيقية محسوبة من أسعار مرشحي الكتالوج فقط."""
+        in_stock = [
+            c for c in candidates if c.quantity > 0 and c.effective_price > Decimal("0")
+        ]
+        if not in_stock:
+            return []
+
+        if preferred_currency in ("SAR", "YER"):
+            currency = preferred_currency
+        else:
+            yer_count = sum(1 for c in in_stock if c.currency == "YER")
+            sar_count = sum(1 for c in in_stock if c.currency == "SAR")
+            currency = "YER" if yer_count >= sar_count and yer_count > 0 else "SAR"
+
+        pool = [c for c in in_stock if c.currency == currency]
+        if not pool:
+            return []
+
+        by_category: dict[str, list[PlannerCandidate]] = {}
+        for item in pool:
+            cat_key = normalize_arabic(item.category_name) or f"cat_{item.category_id}"
+            by_category.setdefault(cat_key, []).append(item)
+        for items in by_category.values():
+            items.sort(key=lambda item: (item.effective_price, item.product_id))
+
+        sorted_cats = sorted(
+            by_category.values(),
+            key=lambda items: (items[0].effective_price, items[0].product_id),
+        )
+        all_sorted = sorted(pool, key=lambda item: (item.effective_price, item.product_id))
+
+        if len(sorted_cats) >= 2:
+            econ_picks = [cat[0] for cat in sorted_cats[: min(3, len(sorted_cats))]]
+            bal_picks = [cat[len(cat) // 2] for cat in sorted_cats[: min(3, len(sorted_cats))]]
+            comp_picks = [cat[-1] for cat in sorted_cats[: min(4, len(sorted_cats))]]
+        else:
+            econ_picks = all_sorted[: min(2, len(all_sorted))]
+            bal_picks = all_sorted[: min(3, len(all_sorted))]
+            comp_picks = all_sorted[-min(4, len(all_sorted)) :]
+
+        tiers_raw = [
+            ("economic", "خيار اقتصادي", econ_picks),
+            ("balanced", "خيار متوازن", bal_picks),
+            ("complete", "خيار متكامل", comp_picks),
+        ]
+
+        currency_label = "ريال يمني" if currency == "YER" else "ريال سعودي"
+        options: list[BudgetOption] = []
+        seen_budgets: set[Decimal] = set()
+        for tier_key, label, picks in tiers_raw:
+            total = sum((p.effective_price for p in picks), start=Decimal("0")).quantize(
+                Decimal("0.01")
+            )
+            if total <= Decimal("0") or total in seen_budgets:
+                continue
+            seen_budgets.add(total)
+            budget_text = _format_budget_number(total)
+            options.append(
+                BudgetOption(
+                    tier=tier_key,
+                    label=label,
+                    budget=total,
+                    currency=currency,
+                    estimated_items_count=len(picks),
+                    prompt=f"نسّق لي الباقة ({label}) بميزانية {budget_text} {currency_label}",
+                )
+            )
+        return options
 
     @staticmethod
     def _apply_deterministic_refinements(
@@ -348,6 +508,8 @@ class CoordinatorChatService:
             ),
             single_store_preferred=merged_context.single_store_preferred,
             price_mode=merged_context.price_mode,
+            visually_matched_product_ids=merged_context.visually_matched_product_ids,
+            guest_count=merged_context.guest_count,
         )
         return get_planner_service().plan(
             plan_req,
@@ -367,6 +529,8 @@ class CoordinatorChatService:
             )
 
         context_dict = self._build_enriched_context_payload(request)
+        if request.guest_count is not None:
+            context_dict["guest_count"] = request.guest_count
         categories_list = [
             cat.model_dump(mode="json") for cat in request.active_categories
         ]
@@ -376,6 +540,14 @@ class CoordinatorChatService:
             history=request.history,
             context_payload=context_dict,
             active_categories=categories_list,
+            image_base64=request.image_base64,
+            image_mime_type=request.image_mime_type,
+        )
+
+        explicit_guest_count = (
+            request.guest_count
+            if request.guest_count is not None
+            else self._extract_guest_count(request.message)
         )
 
         if gemini_turn is not None:
@@ -397,6 +569,18 @@ class CoordinatorChatService:
                     gemini_turn.removed_slot_keys,
                 )
             )
+            if request.visually_matched_product_ids:
+                refined_extracted.visually_matched_product_ids = list(
+                    dict.fromkeys(
+                        [
+                            *refined_extracted.visually_matched_product_ids,
+                            *request.visually_matched_product_ids,
+                        ]
+                    )
+                )
+            if refined_extracted.guest_count is None and explicit_guest_count is not None:
+                refined_extracted.guest_count = explicit_guest_count
+
             merged = self._merge_contexts(
                 request.context,
                 refined_extracted,
@@ -417,6 +601,8 @@ class CoordinatorChatService:
                 or merged.preferences
                 or gemini_turn.plan_slots
                 or has_refinement
+                or request.image_base64
+                or merged.guest_count is not None
             )
             base_loc = request.context.target_location if request.context else None
             plan_inputs_changed = bool(
@@ -441,6 +627,7 @@ class CoordinatorChatService:
                     refined_extracted.district_name is not None
                     and (base_loc is None or refined_extracted.district_name != base_loc.district_name)
                 )
+                or bool(request.image_base64)
             )
             if has_existing_plan:
                 should_plan = has_valid_budget_currency and (
@@ -451,7 +638,10 @@ class CoordinatorChatService:
             else:
                 should_plan = has_valid_budget_currency and (
                     gemini_turn.action == "plan"
-                    or (has_subject and not self._is_greeting_message(request.message))
+                    or (
+                        has_subject
+                        and (not self._is_greeting_message(request.message) or bool(request.image_base64))
+                    )
                 )
 
             if should_plan:
@@ -485,15 +675,29 @@ class CoordinatorChatService:
                     source="gemini",
                 )
 
+            budget_options: list[BudgetOption] = []
+            if (
+                (merged.budget is None or merged.budget <= 0)
+                and has_subject
+                and request.candidates
+                and (not self._is_greeting_message(request.message) or bool(request.image_base64))
+            ):
+                budget_options = self._estimate_budget_options(
+                    candidates=request.candidates,
+                    preferred_currency=merged.currency,
+                )
+
             return CoordinatorChatResponse(
                 action="chat",
                 reply=reply,
                 extracted_context=merged,
                 plan=None,
-                suggested_replies=self._sanitize_suggested_replies(
+                suggested_replies=self._filter_non_duplicate_suggestions(
                     gemini_turn.suggested_replies,
+                    budget_options,
                     has_plan=has_existing_plan,
                 ),
+                budget_options=budget_options,
                 source="gemini",
             )
 
@@ -510,6 +714,8 @@ class CoordinatorChatService:
             governorate_name=fallback_entities.governorate,
             district_name=fallback_entities.district,
             wants_reset_occasion=reset_match,
+            visually_matched_product_ids=list(request.visually_matched_product_ids),
+            guest_count=explicit_guest_count,
         )
         refined_extracted, removed_slots, has_refinement = (
             self._apply_deterministic_refinements(request, extracted, [])
@@ -525,6 +731,8 @@ class CoordinatorChatService:
                 or merged.preferences
                 or fallback_entities.product_type
                 or has_refinement
+                or bool(request.image_base64)
+                or merged.guest_count is not None
             )
         ):
             plan_result = self._execute_plan(
@@ -541,24 +749,61 @@ class CoordinatorChatService:
                 source="fallback",
             )
 
+        fallback_has_subject = bool(
+            merged.occasion
+            or merged.preferences
+            or fallback_entities.product_type
+            or request.image_base64
+            or merged.guest_count is not None
+        )
+        budget_options = []
+        if (
+            (merged.budget is None or merged.budget <= 0)
+            and fallback_has_subject
+            and request.candidates
+            and (not self._is_greeting_message(request.message) or bool(request.image_base64))
+        ):
+            budget_options = self._estimate_budget_options(
+                candidates=request.candidates,
+                preferred_currency=merged.currency,
+            )
+
         if merged.budget is not None and not merged.currency:
             fallback_reply = CURRENCY_CLARIFICATION_MESSAGE
-        elif self._is_greeting_message(request.message) or not (
-            merged.occasion or merged.preferences or fallback_entities.product_type
-        ):
+            fallback_suggestions = list(_PRE_PLAN_SUGGESTIONS)
+        elif budget_options:
+            tiers_lines = " | ".join(
+                f"{opt.label}: {_format_budget_number(opt.budget)} {opt.currency} ({opt.estimated_items_count} منتجات)"
+                for opt in budget_options
+            )
+            guest_note = f" لـ {merged.guest_count} ضيفًا" if merged.guest_count else ""
+            fallback_reply = (
+                f"بناءً على أسعار منتجات الأسر المنتجة المتوفرة حاليًا{guest_note}، "
+                f"هذه تقديرات الميزانية المقترحة لطلبك: {tiers_lines}. "
+                "اختر الخيار المناسب وسأنسّق لك الباقة فورًا."
+            )
+            fallback_suggestions = self._filter_non_duplicate_suggestions(
+                None,
+                budget_options,
+                has_plan=False,
+            )
+        elif (self._is_greeting_message(request.message) and not request.image_base64) or not fallback_has_subject:
             fallback_reply = _CHAT_FALLBACK_GREETING
+            fallback_suggestions = list(_PRE_PLAN_SUGGESTIONS)
         else:
             fallback_reply = (
                 f"جميل جدًا! لتجهيز أنسب باقة لـ «{merged.occasion or 'طلبك'}»، "
                 "شاركي معي الميزانية التقريبية والعملة (ريال يمني أو سعودي) والمنطقة إن وجدت."
             )
+            fallback_suggestions = list(_PRE_PLAN_SUGGESTIONS)
 
         return CoordinatorChatResponse(
             action="chat",
             reply=fallback_reply,
             extracted_context=merged,
             plan=None,
-            suggested_replies=list(_PRE_PLAN_SUGGESTIONS),
+            suggested_replies=fallback_suggestions,
+            budget_options=budget_options,
             source="fallback",
         )
 

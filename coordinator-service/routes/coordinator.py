@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
+import os
 
 from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
@@ -12,10 +15,62 @@ from schemas.planner import (
     CoordinatorChatRequest,
     CoordinatorPlanRequest,
     CoordinatorSwapRequest,
+    CoordinatorTranscribeResponse,
 )
 from services.chat_service import get_chat_service
 from services.coordinator_service import get_coordinator_service
+from services.gemini_service import (
+    EmptyTranscriptError,
+    GeminiUnavailableError,
+    transcribe_audio_with_gemini,
+)
 from services.planner_service import ENGINE_NAME, get_planner_service
+
+
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+SUPPORTED_AUDIO_MIME_TYPES = frozenset(
+    {
+        "audio/webm",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/wave",
+        "audio/mp3",
+        "audio/mpeg",
+        "audio/ogg",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/x-m4a",
+        "audio/aac",
+        "audio/flac",
+    }
+)
+_AUDIO_EXT_TO_MIME = {
+    ".webm": "audio/webm",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".mp4": "audio/mp4",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+}
+
+
+def _normalize_audio_mime(raw_mime: str | None, filename: str | None = None) -> str | None:
+    mime = (raw_mime or "").split(";")[0].strip().lower()
+    if mime in SUPPORTED_AUDIO_MIME_TYPES:
+        if mime in {"audio/x-wav", "audio/wave"}:
+            return "audio/wav"
+        if mime == "audio/mp3":
+            return "audio/mpeg"
+        if mime in {"audio/m4a", "audio/x-m4a"}:
+            return "audio/mp4"
+        return mime
+    if filename:
+        _, ext = os.path.splitext(filename.lower())
+        if ext in _AUDIO_EXT_TO_MIME and (not mime or mime == "application/octet-stream"):
+            return _AUDIO_EXT_TO_MIME[ext]
+    return None
 
 
 coordinator_bp = Blueprint("coordinator", __name__)
@@ -84,6 +139,125 @@ def chat_and_coordinate():
 
     response = get_chat_service().chat(payload)
     return jsonify(response.model_dump(mode="json")), 200
+
+
+@coordinator_bp.post("/api/v1/coordinator/transcribe")
+def transcribe_audio():
+    """تفريغ التسجيل الصوتي باللهجة اليمنية والسعودية والفصحى إلى نص عربي عبر Gemini."""
+    audio_bytes: bytes | None = None
+    mime_type: str | None = None
+
+    if "audio" in request.files:
+        file_storage = request.files["audio"]
+        raw_mime = request.form.get("mime_type") or file_storage.mimetype
+        mime_type = _normalize_audio_mime(raw_mime, file_storage.filename)
+        if mime_type is None:
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "unsupported audio format",
+                    "details": [],
+                }
+            ), 400
+        audio_bytes = file_storage.stream.read(MAX_AUDIO_BYTES + 1)
+    else:
+        json_body = request.get_json(silent=True)
+        if not isinstance(json_body, dict):
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "audio file or audio_base64 payload is required",
+                    "details": [],
+                }
+            ), 400
+
+        raw_b64 = json_body.get("audio_base64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "audio_base64 is required",
+                    "details": [],
+                }
+            ), 400
+
+        raw_b64_clean = raw_b64.strip()
+        data_mime: str | None = None
+        if raw_b64_clean.lower().startswith("data:") and ";base64," in raw_b64_clean:
+            header, b64_part = raw_b64_clean.split(";base64,", 1)
+            data_mime = header[5:]
+            raw_b64_clean = b64_part
+
+        raw_mime = json_body.get("mime_type") if isinstance(json_body.get("mime_type"), str) else data_mime
+        mime_type = _normalize_audio_mime(raw_mime)
+        if mime_type is None:
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "valid supported mime_type is required",
+                    "details": [],
+                }
+            ), 400
+
+        compact_b64 = "".join(raw_b64_clean.split())
+        if len(compact_b64) > (MAX_AUDIO_BYTES * 4 // 3) + 16:
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "audio file exceeds 10 MB limit",
+                    "details": [],
+                }
+            ), 400
+        try:
+            audio_bytes = base64.b64decode(compact_b64, validate=True)
+        except (binascii.Error, ValueError):
+            return jsonify(
+                {
+                    "code": "invalid_request",
+                    "message": "invalid base64 audio payload",
+                    "details": [],
+                }
+            ), 400
+
+    if not audio_bytes:
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "audio file cannot be empty",
+                "details": [],
+            }
+        ), 400
+
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "audio file exceeds 10 MB limit",
+                "details": [],
+            }
+        ), 400
+
+    try:
+        transcript = transcribe_audio_with_gemini(audio_bytes, mime_type)
+    except EmptyTranscriptError:
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "no clear speech detected in audio",
+                "details": [],
+            }
+        ), 400
+    except GeminiUnavailableError:
+        return jsonify(
+            {
+                "code": "service_unavailable",
+                "message": "voice transcription service is temporarily unavailable",
+                "details": [],
+            }
+        ), 503
+
+    payload = CoordinatorTranscribeResponse(text=transcript, source="gemini")
+    return jsonify(payload.model_dump(mode="json")), 200
 
 
 @coordinator_bp.post("/api/v1/coordinator/plan")
