@@ -7,13 +7,14 @@ import binascii
 import logging
 import os
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from pydantic import ValidationError
 
 from schemas.coordinator import CoordinatorRequest
 from schemas.planner import (
     CoordinatorChatRequest,
     CoordinatorPlanRequest,
+    CoordinatorSpeakRequest,
     CoordinatorSwapRequest,
     CoordinatorTranscribeResponse,
 )
@@ -25,6 +26,7 @@ from services.gemini_service import (
     transcribe_audio_with_gemini,
 )
 from services.planner_service import ENGINE_NAME, get_planner_service
+from services.tts_service import TtsUnavailableError, synthesize_arabic_speech
 
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
@@ -258,6 +260,50 @@ def transcribe_audio():
 
     payload = CoordinatorTranscribeResponse(text=transcript, source="gemini")
     return jsonify(payload.model_dump(mode="json")), 200
+
+
+@coordinator_bp.post("/api/v1/coordinator/speak")
+def speak_reply():
+    """تحويل رد المنسق العربي إلى ملف صوتي عصبي واضح المخارج (audio/mpeg)."""
+    try:
+        payload = CoordinatorSpeakRequest.model_validate(request.get_json(silent=True))
+    except (ValidationError, TypeError):
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "valid non-empty text is required",
+                "details": [],
+            }
+        ), 400
+
+    try:
+        audio_bytes, mimetype = synthesize_arabic_speech(
+            payload.text,
+            voice=payload.voice,
+        )
+    except ValueError:
+        return jsonify(
+            {
+                "code": "invalid_request",
+                "message": "text has no speakable content",
+                "details": [],
+            }
+        ), 400
+    except TtsUnavailableError:
+        return jsonify(
+            {
+                "code": "service_unavailable",
+                "message": "speech synthesis service is temporarily unavailable",
+                "details": [],
+            }
+        ), 503
+
+    return Response(
+        audio_bytes,
+        status=200,
+        mimetype=mimetype,
+        headers={"Content-Disposition": 'inline; filename="speech.mp3"'},
+    )
 
 
 @coordinator_bp.post("/api/v1/coordinator/plan")

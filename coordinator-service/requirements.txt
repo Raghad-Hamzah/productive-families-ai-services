@@ -4,4 +4,5 @@ python-dotenv==1.0.1
 langgraph==0.2.60
 langchain-core==0.3.28
 langchain-google-genai==2.0.7
+edge-tts>=6.1.19,<8.0.0
 pytest==8.3.4
