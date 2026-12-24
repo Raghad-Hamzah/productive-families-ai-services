@@ -86,6 +86,13 @@ _POST_PLAN_SUGGESTIONS: tuple[str, ...] = (
     "غيّر أحد المنتجات",
 )
 
+_BUDGET_COMPLEMENT_SUGGESTIONS: tuple[str, ...] = (
+    "التنسيق داخل مدينتي أو مديريتي",
+    "ركّز على العروض النشطة",
+    "استخدم العملة بالريال اليمني",
+    "استخدم العملة بالريال السعودي",
+)
+
 _ARABIC_TO_ASCII_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 _GUEST_COUNT_PATTERN = re.compile(
     r"(?:لـ|ل|عدد|حوالي|نحو)?\s*(\d{1,4})\s*(?:شخص|اشخاص|أشخاص|ضيف|ضيوف|نفر|انفار|أنفار|فرد|افراد|أفراد|مدعو|مدعوين|معزوم|معازيم)"
@@ -242,6 +249,39 @@ class CoordinatorChatService:
             visually_matched_product_ids=merged_visually_matched,
             guest_count=merged_guest_count,
         )
+
+    @staticmethod
+    def _filter_non_duplicate_suggestions(
+        raw_suggestions: list[str] | None,
+        budget_options: list[BudgetOption],
+        *,
+        has_plan: bool,
+    ) -> list[str]:
+        """استبعاد نصوص budget_options.prompt من suggested_replies لمنع تكرار الأزرار."""
+        excluded_prompts = {opt.prompt.strip() for opt in budget_options if opt.prompt}
+        filtered: list[str] = []
+        for item in raw_suggestions or []:
+            text = str(item).strip()
+            if not text or text in excluded_prompts or len(text) > 70:
+                continue
+            if CoordinatorService._contains_sensitive_leak(text):
+                continue
+            if text not in filtered:
+                filtered.append(text)
+            if len(filtered) >= 4:
+                return filtered
+
+        fallback_pool = (
+            _BUDGET_COMPLEMENT_SUGGESTIONS
+            if budget_options
+            else (_POST_PLAN_SUGGESTIONS if has_plan else _PRE_PLAN_SUGGESTIONS)
+        )
+        for cand in fallback_pool:
+            if len(filtered) >= 2:
+                break
+            if cand not in excluded_prompts and cand not in filtered:
+                filtered.append(cand)
+        return filtered[:4]
 
     @staticmethod
     def _extract_guest_count(message: str) -> int | None:
@@ -647,17 +687,14 @@ class CoordinatorChatService:
                     preferred_currency=merged.currency,
                 )
 
-            raw_suggestions = gemini_turn.suggested_replies
-            if budget_options:
-                raw_suggestions = [opt.prompt for opt in budget_options]
-
             return CoordinatorChatResponse(
                 action="chat",
                 reply=reply,
                 extracted_context=merged,
                 plan=None,
-                suggested_replies=self._sanitize_suggested_replies(
-                    raw_suggestions,
+                suggested_replies=self._filter_non_duplicate_suggestions(
+                    gemini_turn.suggested_replies,
+                    budget_options,
                     has_plan=has_existing_plan,
                 ),
                 budget_options=budget_options,
@@ -745,7 +782,11 @@ class CoordinatorChatService:
                 f"هذه تقديرات الميزانية المقترحة لطلبك: {tiers_lines}. "
                 "اختر الخيار المناسب وسأنسّق لك الباقة فورًا."
             )
-            fallback_suggestions = [opt.prompt for opt in budget_options][:4]
+            fallback_suggestions = self._filter_non_duplicate_suggestions(
+                None,
+                budget_options,
+                has_plan=False,
+            )
         elif (self._is_greeting_message(request.message) and not request.image_base64) or not fallback_has_subject:
             fallback_reply = _CHAT_FALLBACK_GREETING
             fallback_suggestions = list(_PRE_PLAN_SUGGESTIONS)

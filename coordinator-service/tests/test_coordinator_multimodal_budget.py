@@ -291,6 +291,7 @@ def test_chat_estimates_real_budget_options_without_budget(client, monkeypatch):
     # Cheapest per 3 categories in _sample_candidates(): 4000 + 5000 + 6000 = 15000.00
     assert options[0]["budget"] == "15000.00"
     assert len(data["suggested_replies"]) >= 2
+    assert not ({o["prompt"] for o in options} & set(data["suggested_replies"]))
 
 
 def test_chat_inspiration_image_and_visual_match_boost(client, monkeypatch):
