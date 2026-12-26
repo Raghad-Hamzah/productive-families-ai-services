@@ -34,8 +34,13 @@ _SENSITIVE_PATTERNS = (
 
 
 class _GeminiAnalyticsOutput(BaseModel):
-    summary: str = Field(min_length=10, max_length=1500)
+    summary: str = Field(min_length=10, max_length=300)
     recommendations: list[Recommendation] = Field(default_factory=list, min_length=1, max_length=8)
+
+
+def _clamp_words(text: str, max_words: int) -> str:
+    words = str(text or "").strip().split()
+    return " ".join(words[:max_words])
 
 
 def resolve_analytics_llm_credentials() -> tuple[str, str] | None:
@@ -100,13 +105,19 @@ def refine_analytics_with_gemini(
     grounded_corpus = f"{metrics_json} {recs_json} {fallback_summary} {grounded_extra} 20 100 0"
 
     system_instruction = (
-        "أنت محلل بيانات ذكي وتشخيصي لمنصة «نتاج» للأسر المنتجة.\n"
+        "أنت محلل بيانات ذكي لمنصة «نتاج» للأسر المنتجة.\n"
         f"النطاق الحالي: {'تحليل متجر تاجر' if scope == 'merchant' else 'تحليل الإدارة الشاملة للمنصة'}.\n"
         "قواعد صارمة غير قابلة للتجاوز:\n"
-        "1. اعتمد فقط على الأرقام والحقول الموجودة في <metrics_json> و<base_recommendations_json>.\n"
-        "2. يُمنع منعًا باتًا اختراع أي أرقام أو نسب أو أسماء منتجات أو محافظات غير موجودة في المدخلات، ولا تدمج SAR مع YER أبدًا. اكتب رمزي العملة SAR وYER مباشرة بعد كل مبلغ (مثال: 450.25 SAR و120000.50 YER).\n"
-        "3. قدّم ملخصًا تشخيصيًا عربيًا واضحًا واحترافيًا وعمليًا، وأعد صياغة أو ترتيب التوصيات بأسلوب تنفيذي مفيد مع الإبقاء على based_on_metrics بدقة من أسماء الحقول الحقيقية.\n"
-        "4. أعد JSON فقط بالبنية: {\"summary\": \"...\", \"recommendations\": [{\"title\": \"...\", \"recommendation\": \"...\", \"reason\": \"...\", \"priority\": \"high|medium|low\", \"based_on_metrics\": [\"...\"]}]}"
+        "1. اعتمد فقط على الطلبات والإعجابات والمتابعات والعروض وحالات المنتجات والمتاجر في <metrics_json> و<base_recommendations_json>.\n"
+        "2. يُمنع منعًا باتًا اختراع أي أرقام أو نسب أو أسماء، ويُمنع ذكر المبيعات أو الإيرادات أو المبالغ المالية الوهمية، ولا تدمج SAR مع YER أبدًا.\n"
+        "3. صُغ المخرجات بأسلوب إشعارات قصيرة ومنظمة بدقة:\n"
+        "   - summary: سطر واحد موجز جدًا (≤ 20 كلمة).\n"
+        "   - title: عنوان إشعار قصير جدًا (3–6 كلمات مثل: ارتفاع الطلبات المرفوضة).\n"
+        "   - recommendation: جملة تنفيذية واحدة قصيرة (≤ 15 كلمة).\n"
+        "   - reason: رقم وحقيقة واحدة مختصرة جدًا (≤ 10 كلمات مثل: 4 طلبات مرفوضة من 10).\n"
+        "   - icon_key: أحد القيم (alert | offer | stock | growth | campaign).\n"
+        "   - action_label: نص إجراء قصير (مثل: مراجعة الطلبات أو إضافة عرض).\n"
+        "4. أعد JSON فقط بالبنية: {\"summary\": \"...\", \"recommendations\": [{\"title\": \"...\", \"recommendation\": \"...\", \"reason\": \"...\", \"priority\": \"high|medium|low\", \"based_on_metrics\": [\"...\"], \"icon_key\": \"alert|offer|stock|growth|campaign\", \"action_label\": \"...\"}]}"
     )
 
     user_prompt = (
@@ -196,20 +207,42 @@ def refine_analytics_with_gemini(
         text = re.sub(r"(\d+(?:[.,]\d+)?)\s*(?:ريال يمني|ر\.ي)", r"\1 YER", text)
         return text.strip()
 
-    normalized_summary = _normalize_currency_labels(parsed.summary)
+    normalized_summary = _clamp_words(_normalize_currency_labels(parsed.summary), 20)
 
-    # Preserve exact deterministic priorities and based_on_metrics guarantees when aligning 1:1
+    # Preserve deterministic priorities, icons, action_label fallback, and based_on_metrics guarantees
     if len(parsed.recommendations) == len(fallback_recommendations):
         aligned_recs = [
             Recommendation(
-                title=llm_rec.title,
-                recommendation=_normalize_currency_labels(llm_rec.recommendation),
-                reason=_normalize_currency_labels(llm_rec.reason),
+                title=_clamp_words(llm_rec.title, 6),
+                recommendation=_clamp_words(_normalize_currency_labels(llm_rec.recommendation), 15),
+                reason=_clamp_words(_normalize_currency_labels(llm_rec.reason), 10),
                 priority=base_rec.priority,
                 based_on_metrics=base_rec.based_on_metrics,
+                icon_key=llm_rec.icon_key or base_rec.icon_key,
+                action_label=(
+                    _clamp_words(llm_rec.action_label, 4)
+                    if llm_rec.action_label
+                    else base_rec.action_label
+                ),
             )
             for llm_rec, base_rec in zip(parsed.recommendations, fallback_recommendations)
         ]
         return normalized_summary, aligned_recs
 
-    return normalized_summary, parsed.recommendations
+    clamped_recs = [
+        Recommendation(
+            title=_clamp_words(llm_rec.title, 6),
+            recommendation=_clamp_words(_normalize_currency_labels(llm_rec.recommendation), 15),
+            reason=_clamp_words(_normalize_currency_labels(llm_rec.reason), 10),
+            priority=llm_rec.priority,
+            based_on_metrics=llm_rec.based_on_metrics,
+            icon_key=llm_rec.icon_key,
+            action_label=(
+                _clamp_words(llm_rec.action_label, 4)
+                if llm_rec.action_label
+                else None
+            ),
+        )
+        for llm_rec in parsed.recommendations
+    ]
+    return normalized_summary, clamped_recs

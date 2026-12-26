@@ -88,12 +88,66 @@ def test_merchant_diagnostic_insights_detect_likes_category_and_pricing_without_
     titles = [rec["title"] for rec in data["recommendations"]]
     assert any("الإعجابات" in title for title in titles)
     assert any("تنويع" in title for title in titles)
-    assert any("SAR" in title for title in titles)
-    assert any("YER" in title for title in titles)
     assert data["based_on_metrics"]["followers_count"] == 18
     assert data["based_on_metrics"]["total_likes"] == 45
     assert "18" in data["summary"]
     assert "45" in data["summary"]
+    assert "مبيعات" not in data["summary"]
+    assert len(data["summary"].split()) <= 20
+    for rec in data["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
+
+
+def test_notification_cards_enforce_word_limits_icons_and_no_sales_focus(client, monkeypatch):
+    monkeypatch.setattr(
+        "services.analytics_service.refine_analytics_with_gemini",
+        lambda **_k: None,
+    )
+    metrics = _rich_merchant_metrics()
+    metrics["rejected_orders"] = 4
+    metrics["total_orders"] = 10
+    metrics["completed_orders"] = 6
+    metrics["low_demand_products"] = [
+        {"product_id": 19, "product_name": "كيك منزلي فاخر بالزعفران", "orders_count": 0}
+    ]
+    res = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 702, "metrics": metrics},
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert len(body["summary"].split()) <= 20
+    for rec in body["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
+        assert "مبيعات" not in rec["title"]
+        assert "مبيعات" not in rec["recommendation"]
+        assert "مبيعات" not in rec["reason"]
+    rejected_card = next(
+        r for r in body["recommendations"] if r["based_on_metrics"] == ["rejected_orders", "total_orders"]
+    )
+    assert rejected_card["title"] == "ارتفاع الطلبات المرفوضة"
+    assert rejected_card["reason"] == "4 طلبات مرفوضة من 10"
+    assert rejected_card["icon_key"] == "alert"
+    assert rejected_card["action_label"] == "مراجعة الطلبات"
+
+    plat = client.post("/api/v1/analytics/platform-insights", json=_platform_metrics())
+    assert plat.status_code == 200
+    plat_body = plat.get_json()
+    assert len(plat_body["summary"].split()) <= 20
+    for rec in plat_body["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
 
 
 def test_platform_insights_valid_metrics_fallback(client, monkeypatch):
