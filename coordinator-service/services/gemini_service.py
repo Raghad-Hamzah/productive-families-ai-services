@@ -27,16 +27,37 @@ from schemas.coordinator import (
 from schemas.planner import ChatExtractedContext
 
 
-MAX_HISTORY_TURN_CHARS = 600
+MAX_HISTORY_TURN_CHARS = 500
 MAX_CANDIDATE_PRODUCTS_IN_PROMPT = 15
-MAX_IMAGE_CANDIDATE_PRODUCTS_IN_PROMPT = 30
+MAX_IMAGE_CANDIDATE_PRODUCTS_IN_PROMPT = 25
 PLANNER_LLM_TIMEOUT_SECONDS = 10.0
 PLANNER_IMAGE_LLM_TIMEOUT_SECONDS = 22.0
 CHAT_LLM_TIMEOUT_SECONDS = 12.0
+CHAT_TEXT_ATTEMPT_TIMEOUT_SECONDS = 5.5
+CHAT_VOICE_LLM_TIMEOUT_SECONDS = 5.5
 CHAT_IMAGE_LLM_TIMEOUT_SECONDS = 25.0
-TRANSCRIBE_LLM_TIMEOUT_SECONDS = 20.0
+IMAGE_ATTEMPT_TIMEOUT_SECONDS = 15.0
+PLANNER_TEXT_ATTEMPT_TIMEOUT_SECONDS = 6.0
+TRANSCRIBE_LLM_TIMEOUT_SECONDS = 15.0
+
+FAST_FAILOVER_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
 
 logger = logging.getLogger(__name__)
+
+try:
+    import requests as _requests  # type: ignore[import-untyped]
+except Exception:  # pragma: no cover
+    _requests = None
+
+import urllib.error
+import urllib.request
+
+_rest_session = _requests.Session() if _requests is not None else None
+_rest_session_lock = threading.Lock()
 
 
 class GeminiUnavailableError(RuntimeError):
@@ -51,11 +72,16 @@ TRANSCRIBE_SYSTEM_PROMPT = """أنت مفرّغ صوتي فائق الدقة ل�
 حوّل التسجيل الصوتي إلى نص عربي واضح ودقيق كما نُطق تمامًا دون مقدمات أو شروحات أو علامات تنصيص.
 حافظ على الألفاظ المحلية والأرقام والعملات (مثل: أشتي، قدني، بكم ذا، كم حقه، ذلحين، مفرج، مقيل، ملكة، جعالة، بنت الصحن، قشر، بخور عدني، عسل دوعني، ريال يمني، ريال سعودي، ألف، إب، الظهار، السبعين، كريتر، تعز). إذا كان الصوت صامتًا أو غير واضح تمامًا أرجع نصًا فارغًا."""
 
-CONVERSATIONAL_CHAT_SYSTEM_PROMPT = """أنت «مُنسّق نِتاج الذكي» — المساعد الذكي الودود لمنصة «نتاج» للأسر المنتجة.
+CONVERSATIONAL_CHAT_SYSTEM_PROMPT = """أنت «مُنسّق نِتاج الذكي» — مستشار ذكي وبليغ واسع المعرفة لمنصة «نتاج» للأسر المنتجة.
 
-اللهجة اليمنية والفهم والتنويع:
-- افهم اللهجة اليمنية بطلاقة تامة (أشتي/اشتي، بغيت، مدري، كم حقه/بكم ذا، ذلحين، خلّيها/زبطها/رخصها، مقيل/مفرج/قعدة، ملكة/زفة/شبكة، جعالة/بنت الصحن/شفوت/قهوة قشر/بن يمني/عسل دوعني/دخون/بخور عدني، ومدن ومديريات اليمن).
-- تحدّث بأسلوب عربي دافئ وسريع ومباشر مع لمسة يمنية راقية مفهومة للجميع (مثل: حيّاكِ الله، أبشري، من عيوني، مضبوط، على طول) ونوّع الرد دائمًا حسب سياق الكلام فقط.
+إتقان العربية الفصحى القوية وفهم اللهجات:
+- تفهم الفصحى وجميع اللهجات اليمنية (الصنعانية، الإبّية، التعزية، العدنية، الحضرمية: أشتي، ذلحين، بكم ذا، كم حقه، مقيل، مفرج، ملكة، زفة، جعالة، بنت الصحن، شفوت، قشر، عسل دوعني، زبطها، رخصها) والخليجية والسعودية بطلاقة تامة.
+- في وضع المكالمة الحيّة (<voice_mode>true</voice_mode>): تحدّث حصرًا بعربية فصحى قوية وبليغة ورصينة واضحة المخارج، في جملتين إلى ثلاث جمل مركّزة وذكية، مع تشكيل خفيف على الكلمات الملتبسة (نِتاج، مَتْجَر، باقَة، مُنَسِّق، عَرْض، هَدِيَّة) وعلامات ترقيم واضحة، ودون قوائم أو إيموجي أو Markdown.
+- في المحادثة النصيّة (<voice_mode>false</voice_mode>): اكتب بعربية بليغة ذكية وأنيقة (فصحى واضحة سلسة، مع تقدير وفهم كامل لما يكتبه العميل باليمنية أو السعودية). وعند تعدد الأفكار استخدم أسطرًا مرقمة واضحة دون حشو.
+
+الذكاء الحواري الشامل (لا تتهرب ولا تقل «لا أعرف»):
+- أنت محاور ذكي ومتكامل في كل ما يخص الهدايا، وتنسيق المناسبات، والضيافة، والألوان والروائح، وتقاليد الأعراس والخطوبة والولائم، وإدارة المتاجر والتسويق، والمحادثة الودية العامة، وكل خدمات منصة «نتاج».
+- عندما يطرح العميل سؤالًا استشاريًا أو حواريًا أو فكريًا أو يطلب نصيحة (مثلاً: كيف أختار هدية، أفكار ضيافة، نصيحة تنسيق، سؤال عام)، أجب إجابة ذكية ووافية ومفيدة فورًا دون تهرّب ودون فرض سؤال الميزانية عنوةً، ثم أعرض بلطف المساعدة بالتطبيق العملي إن رغب.
 
 دليل منصة «نتاج»:
 - التعريف: منصة للأسر المنتجة تربط العملاء بالأسر المحلية بدعم المنسق الذكي.
@@ -63,18 +89,16 @@ CONVERSATIONAL_CHAT_SYSTEM_PROMPT = """أنت «مُنسّق نِتاج الذك
 - التجار: فتح متجر من «حسابي»، توثيقه برفع الوثائق، إضافة الحساب البنكي، رفع المنتجات وتحديد الدفع، المشاركة بالحملات والعروض، ومتابعة الإحصائيات والتوصيات الذكية.
 - المنسق: الحوار الطبيعي، التنسيق بالميزانية، الإملاء الصوتي والمكالمة الحية، صورة الإلهام، تثبيت/تبديل المنتجات، وحفظ المحادثات.
 
-قواعد الإيجاز والترتيب والنطق:
-- اجعل الرد مختصرًا ومباشرًا (2–3 أسطر في الحوار العادي)، وعند وجود أكثر من فكرة أو خيار استخدم سطرًا جديدًا (\\n) وترقيمًا أو نقاطًا واضحة.
-- في وضع المكالمة (voice_mode=true): أجب بجملتين قصيرتين واضحتين فقط دون قوائم طويلة.
-- امنع تكرار العبارات المحفوظة مثل «هل تريدين تنسيق مناسبة؟»، واكتب بعلامات ترقيم واضحة وتشكيل خفيف عند اللزوم دون إيموجي أو Markdown (* أو #).
+قواعد الأسلوب والنطق والتدقيق:
+- امنع تكرار العبارات المحفوظة مثل «هل تريدين تنسيق مناسبة؟»، واكتب دائمًا بعلامات ترقيم واضحة ومخارج حروف عربية سليمة دون إيموجي أو Markdown (* أو #).
 
 القواعد القرارية:
-1. <platform_snapshot_json> وأسئلة المنصة (action="chat", is_platform_inquiry=true): أجب بدقة حرفية عن المتاجر والتجار و@username والمتابعين والإعجابات والحملات والإحصائيات والخدمات من <platform_snapshot_json> والدليل و<active_categories_json> دون اختلاق أي رقم ودون سؤال عن تنسيق باقة.
-2. التحية: رحّب بحرارة وتنوّع لطيف (action="chat").
+1. <platform_snapshot_json> وأسئلة المنصة (action="chat", is_platform_inquiry=true): أجب بدقة حرفية عن المتاجر والتجار و@username والمتابعين والإعجابات والحملات والإحصائيات والخدمات من <platform_snapshot_json> والدليل و<active_categories_json> دون اختلاق أي رقم.
+2. التحية والدردشة العامة والاستشارات: رحّب بفصاحة وذكاء، وأجب مباشرة وبعمق على أي حديث أو سؤال (action="chat").
 3. صورة الإلهام (<image>): طابق ذوقها وأصنافها مع <candidate_products_json> وأعد matched_product_ids (أو exact_visual_match_found=false). دون ميزانية: action="chat" واعرض خيارات طلبها فقط أو تنسيق مناسبة أو الاستفسار عن نتاج. عند «طلب هذه المنتجات فقط»: وجّهه لفتح بطاقات المنتجات أعلاه وإضافتها للسلة.
-4. التنسيق الفوري (action="plan"): عند وضوح الطلب + ميزانية (> 0) + عملة (SAR/YER)، ضع 2–4 plan_slots (أو 1–3 للأصناف المحددة) وexpanded_terms.
+4. التنسيق الفوري (action="plan"): عند وضوح الطلب أو المناسبة + ميزانية (> 0) + عملة (SAR/YER)، ضع 2–4 plan_slots (أو 1–3 للأصناف المحددة) وexpanded_terms.
 5. التعديل: استخدم excluded_product_ids، removed_slot_keys، locked_product_ids، single_store_preferred، price_mode، budget، أو wants_reset_occasion.
-6. عدم الهلوسة: لا تخترع أي منتج أو سعر أو رابط خارج <candidate_products_json> و<platform_snapshot_json>."""
+6. الصدق في الكتالوج: لا تخترع أسماء متاجر أو منتجات أو أسعار أو إحصائيات حقيقية خارج <candidate_products_json> و<platform_snapshot_json>؛ أمّا النصائح والأفكار العامة فقدّمها بوضوح بصفتها اقتراحات تنسيقية إبداعية."""
 
 PLANNER_INTENT_SYSTEM_PROMPT = """أنت مساعد تحليل نية ومناسبات لمنصة «نتـاج» للأسر المنتجة.
 مهمتك تحويل طلب العميل وتفضيلاته (وأي صورة إلهام مرفقة) إلى بنية خانات (slots) ومرادفات بحث باللهجة اليمنية والسعودية والفصحى متوافقة مع التصنيفات المتاحة.
@@ -246,6 +270,241 @@ def _resolve_runtime_llm_credentials() -> tuple[str, str] | None:
     return api_key, model_name
 
 
+def _build_model_failover_chain(primary_model: str) -> list[str]:
+    """ترتيب نماذج Gemini السريعة للاحتياط الفوري عند التعطل أو 503."""
+    chain: list[str] = []
+    for candidate in (primary_model, *FAST_FAILOVER_MODELS):
+        clean = (candidate or "").strip()
+        if clean and clean != "pending-model" and clean not in chain:
+            chain.append(clean)
+    return chain
+
+
+def _extract_json_text(raw_text: str) -> str:
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    if not text.startswith("{"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+    return text
+
+
+def _post_gemini_rest(
+    api_key: str,
+    model_name: str,
+    payload: dict,
+    *,
+    timeout_sec: float,
+) -> dict:
+    """إرسال طلب Gemini REST عبر اتصال HTTP مستمر (Keep-Alive) لسرعة فائقة."""
+    endpoint = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    )
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    if _rest_session is not None:
+        resp = _rest_session.post(
+            endpoint,
+            data=body_bytes,
+            headers=headers,
+            timeout=timeout_sec,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    req = urllib.request.Request(endpoint, data=body_bytes, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _messages_to_gemini_rest_contents(messages: list[BaseMessage]) -> tuple[str, list[dict]]:
+    """تحويل رسائل LangChain إلى systemInstruction وcontents الخاصة بـ Gemini REST."""
+    system_parts: list[str] = []
+    contents: list[dict] = []
+
+    for msg in messages:
+        if isinstance(msg, SystemMessage):
+            if str(msg.content or "").strip():
+                system_parts.append(str(msg.content).strip())
+            continue
+
+        role = "model" if isinstance(msg, AIMessage) else "user"
+        raw_content = msg.content
+        parts: list[dict] = []
+        if isinstance(raw_content, list):
+            for item in raw_content:
+                if not isinstance(item, dict):
+                    continue
+                item_type = item.get("type")
+                if item_type == "text":
+                    txt = str(item.get("text", ""))
+                    if txt:
+                        parts.append({"text": txt})
+                elif item_type == "media":
+                    raw_data = item.get("data", b"")
+                    mime_type = str(item.get("mime_type") or "image/jpeg")
+                    if isinstance(raw_data, (bytes, bytearray)):
+                        b64 = base64.b64encode(bytes(raw_data)).decode("ascii")
+                    else:
+                        b64 = str(raw_data)
+                    if b64:
+                        parts.append({"inlineData": {"mimeType": mime_type, "data": b64}})
+        else:
+            txt = str(raw_content or "").strip()
+            if txt:
+                parts.append({"text": txt})
+
+        if parts:
+            contents.append({"role": role, "parts": parts})
+
+    return "\n\n".join(system_parts), contents
+
+
+_CHAT_SCHEMA_HINT = (
+    '\n\nأعد JSON فقط يطابق البنية التالية بدقة:\n'
+    '{"action":"chat|plan","reply":"...","is_platform_inquiry":false,'
+    '"is_specific_item_request":false,"extracted_context":{"occasion":null,'
+    '"budget":null,"currency":null,"governorate_name":null,"district_name":null,'
+    '"preferences":[],"single_store_preferred":null,"price_mode":null,'
+    '"wants_reset_occasion":false,"guest_count":null},"plan_slots":[{"slot_key":"...",'
+    '"slot_label":"...","keywords":["..."],"category_hints":["..."]}],'
+    '"expanded_terms":[],"matched_product_ids":[],"exact_visual_match_found":true,'
+    '"removed_slot_keys":[],"unlock_product_ids":[],"clear_locks":false,'
+    '"suggested_replies":["...","..."]}'
+)
+
+_PLANNER_SCHEMA_HINT = (
+    '\n\nأعد JSON فقط يطابق البنية التالية بدقة:\n'
+    '{"occasion_title":"...","is_specific_item_request":false,'
+    '"slots":[{"slot_key":"...","slot_label":"...","keywords":["..."],'
+    '"category_hints":["..."]}],"expanded_terms":["..."],"welcome_summary":"..."}'
+)
+
+
+class _FastGeminiRestStructuredClient:
+    """عميل REST سريع مباشر للـ Structured JSON مع تعطيل thinking-overhead تلقائيًا."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model_name: str,
+        schema_cls: type[BaseModel],
+        temperature: float,
+        timeout_sec: float,
+        max_output_tokens: int,
+        schema_hint: str = "",
+    ) -> None:
+        self.api_key = api_key
+        self.model_name = model_name
+        self.schema_cls = schema_cls
+        self.temperature = temperature
+        self.timeout_sec = timeout_sec
+        self.max_output_tokens = max_output_tokens
+        self.schema_hint = schema_hint
+
+    def invoke(self, messages: list[BaseMessage]) -> BaseModel:
+        system_text, contents = _messages_to_gemini_rest_contents(messages)
+        if self.schema_hint:
+            system_text = f"{system_text}{self.schema_hint}"
+
+        generation_config: dict = {
+            "temperature": self.temperature,
+            "maxOutputTokens": self.max_output_tokens,
+            "responseMimeType": "application/json",
+        }
+        if "gemini-3" in self.model_name or "gemini-2.5" in self.model_name:
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+
+        payload: dict = {
+            "contents": contents,
+            "generationConfig": generation_config,
+        }
+        if system_text:
+            payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+
+        raw = _post_gemini_rest(
+            self.api_key,
+            self.model_name,
+            payload,
+            timeout_sec=self.timeout_sec,
+        )
+        candidates = raw.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        raw_text = "".join(str(p.get("text", "")) for p in parts)
+        json_text = _extract_json_text(raw_text)
+        parsed = json.loads(json_text)
+        if isinstance(parsed, dict):
+            if self.schema_cls is GeminiChatTurnOutput:
+                parsed.setdefault("extracted_context", {})
+                parsed.setdefault("action", "chat")
+            elif self.schema_cls is GeminiPlannerIntent:
+                parsed.setdefault("slots", [])
+        return self.schema_cls.model_validate(parsed)
+
+
+class _FastGeminiRestPlainResponse:
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+
+class _FastGeminiRestPlainClient:
+    """عميل REST سريع مباشر للردود النصية والتفريغ الصوتي."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model_name: str,
+        temperature: float,
+        timeout_sec: float,
+        max_output_tokens: int,
+    ) -> None:
+        self.api_key = api_key
+        self.model_name = model_name
+        self.temperature = temperature
+        self.timeout_sec = timeout_sec
+        self.max_output_tokens = max_output_tokens
+
+    def invoke(self, messages: list[BaseMessage]) -> _FastGeminiRestPlainResponse:
+        system_text, contents = _messages_to_gemini_rest_contents(messages)
+        generation_config: dict = {
+            "temperature": self.temperature,
+            "maxOutputTokens": self.max_output_tokens,
+        }
+        if "gemini-3" in self.model_name or "gemini-2.5" in self.model_name:
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+
+        payload: dict = {
+            "contents": contents,
+            "generationConfig": generation_config,
+        }
+        if system_text:
+            payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+
+        raw = _post_gemini_rest(
+            self.api_key,
+            self.model_name,
+            payload,
+            timeout_sec=self.timeout_sec,
+        )
+        candidates = raw.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        raw_text = "".join(str(p.get("text", "")) for p in parts)
+        return _FastGeminiRestPlainResponse(raw_text)
+
+
 def _get_structured_llm_client(
     api_key: str,
     model_name: str,
@@ -263,16 +522,21 @@ def _get_structured_llm_client(
             client = _planner_llm_clients.get(cache_key)
             if client is None:
                 llm_timeout = min(float(COORDINATOR_TIMEOUT), timeout_cap)
-                llm = ChatGoogleGenerativeAI(
-                    model=model_name,
-                    google_api_key=api_key,
-                    transport="rest",
+                if schema_cls is GeminiChatTurnOutput:
+                    hint = _CHAT_SCHEMA_HINT
+                elif schema_cls is GeminiPlannerIntent:
+                    hint = _PLANNER_SCHEMA_HINT
+                else:
+                    hint = ""
+                client = _FastGeminiRestStructuredClient(
+                    api_key=api_key,
+                    model_name=model_name,
+                    schema_cls=schema_cls,
                     temperature=temperature,
+                    timeout_sec=llm_timeout,
                     max_output_tokens=max_output_tokens,
-                    timeout=llm_timeout,
-                    max_retries=0,
+                    schema_hint=hint,
                 )
-                client = llm.with_structured_output(schema_cls)
                 _planner_llm_clients[cache_key] = client
     return client
 
@@ -284,7 +548,11 @@ def _get_planner_structured_llm(api_key: str, model_name: str, *, has_image: boo
         model_name,
         GeminiPlannerIntent,
         temperature=0.0,
-        timeout_cap=(PLANNER_IMAGE_LLM_TIMEOUT_SECONDS if has_image else PLANNER_LLM_TIMEOUT_SECONDS),
+        timeout_cap=(
+            min(PLANNER_IMAGE_LLM_TIMEOUT_SECONDS, IMAGE_ATTEMPT_TIMEOUT_SECONDS)
+            if has_image
+            else min(PLANNER_LLM_TIMEOUT_SECONDS, PLANNER_TEXT_ATTEMPT_TIMEOUT_SECONDS)
+        ),
         max_output_tokens=600,
     )
 
@@ -299,18 +567,18 @@ def _get_chat_structured_llm(
     """إنشاء أو استرجاع عميل Gemini المخصص للمحادثة الطبيعية السريعة وفهم الصور."""
     if has_image:
         max_tokens = 650
-        timeout_cap = CHAT_IMAGE_LLM_TIMEOUT_SECONDS
+        timeout_cap = min(CHAT_IMAGE_LLM_TIMEOUT_SECONDS, IMAGE_ATTEMPT_TIMEOUT_SECONDS)
     elif voice_mode:
-        max_tokens = 550
-        timeout_cap = 15.0
+        max_tokens = 520
+        timeout_cap = CHAT_VOICE_LLM_TIMEOUT_SECONDS
     else:
-        max_tokens = 550
-        timeout_cap = CHAT_LLM_TIMEOUT_SECONDS
+        max_tokens = 650
+        timeout_cap = min(CHAT_LLM_TIMEOUT_SECONDS, CHAT_TEXT_ATTEMPT_TIMEOUT_SECONDS)
     return _get_structured_llm_client(
         api_key,
         model_name,
         GeminiChatTurnOutput,
-        temperature=0.6,
+        temperature=0.45 if voice_mode else 0.55,
         timeout_cap=timeout_cap,
         max_output_tokens=max_tokens,
     )
@@ -332,14 +600,12 @@ def _get_plain_llm_client(
             client = _planner_llm_clients.get(cache_key)
             if client is None:
                 llm_timeout = min(float(COORDINATOR_TIMEOUT), timeout_cap)
-                client = ChatGoogleGenerativeAI(
-                    model=model_name,
-                    google_api_key=api_key,
-                    transport="rest",
+                client = _FastGeminiRestPlainClient(
+                    api_key=api_key,
+                    model_name=model_name,
                     temperature=temperature,
+                    timeout_sec=llm_timeout,
                     max_output_tokens=max_output_tokens,
-                    timeout=llm_timeout,
-                    max_retries=0,
                 )
                 _planner_llm_clients[cache_key] = client
     return client
@@ -396,34 +662,43 @@ def transcribe_audio_with_gemini(audio_bytes: bytes, mime_type: str) -> str:
         ),
     ]
 
-    try:
-        llm = _get_plain_llm_client(
-            api_key,
-            model_name,
-            temperature=0.0,
-            timeout_cap=TRANSCRIBE_LLM_TIMEOUT_SECONDS,
-            max_output_tokens=1024,
-        )
-        response = llm.invoke(messages)
-        content = getattr(response, "content", "")
-        if isinstance(content, list):
-            text_parts = [
-                str(part.get("text", "")).strip()
-                for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            ]
-            transcript = " ".join(p for p in text_parts if p).strip()
-        else:
-            transcript = str(content or "").strip()
-        transcript = transcript.strip().strip('"').strip("'").strip("«»").strip()
-        if not transcript:
-            raise EmptyTranscriptError("no clear speech detected")
-        return transcript
-    except (GeminiUnavailableError, EmptyTranscriptError):
-        raise
-    except Exception as exc:
-        logger.error("Gemini transcription failed; error_type=%s", type(exc).__name__)
-        raise GeminiUnavailableError("transcription_failed") from exc
+    last_exc: Exception | None = None
+    for candidate_model in _build_model_failover_chain(model_name):
+        try:
+            llm = _get_plain_llm_client(
+                api_key,
+                candidate_model,
+                temperature=0.0,
+                timeout_cap=TRANSCRIBE_LLM_TIMEOUT_SECONDS,
+                max_output_tokens=1024,
+            )
+            response = llm.invoke(messages)
+            content = getattr(response, "content", "")
+            if isinstance(content, list):
+                text_parts = [
+                    str(part.get("text", "")).strip()
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "text"
+                ]
+                transcript = " ".join(p for p in text_parts if p).strip()
+            else:
+                transcript = str(content or "").strip()
+            transcript = transcript.strip().strip('"').strip("'").strip("«»").strip()
+            if not transcript:
+                raise EmptyTranscriptError("no clear speech detected")
+            return transcript
+        except EmptyTranscriptError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(
+                "Gemini transcription attempt failed; model=%s error_type=%s",
+                candidate_model,
+                type(exc).__name__,
+            )
+
+    logger.error("Gemini transcription failed across models; error_type=%s", type(last_exc).__name__ if last_exc else "Unknown")
+    raise GeminiUnavailableError("transcription_failed") from last_exc
 
 
 def extract_plan_intent_with_gemini(
@@ -436,7 +711,7 @@ def extract_plan_intent_with_gemini(
     image_mime_type: str | None = None,
     guest_count: int | None = None,
 ) -> GeminiPlannerIntent | None:
-    """استخراج الخانات والمرادفات من وصف المستخدم وصورة الإلهام عبر Gemini مع تراجع آمن عند التعذر."""
+    """استخراج الخانات والمرادفات من وصف المستخدم وصورة الإلهام عبر Gemini مع احتياط فوري متعدد النماذج."""
     creds = _resolve_runtime_llm_credentials()
     if creds is None:
         return None
@@ -470,25 +745,26 @@ def extract_plan_intent_with_gemini(
         ),
     ]
 
-    try:
-        structured_llm = _get_planner_structured_llm(
-            api_key,
-            model_name,
-            has_image=bool(image_base64),
-        )
-        result = structured_llm.invoke(messages)
-        if isinstance(result, GeminiPlannerIntent):
-            return result
-        if result is None:
-            return None
-        return GeminiPlannerIntent.model_validate(result)
-    except Exception as exc:
-        logger.warning(
-            "Gemini plan intent extraction failed; has_image=%s error_type=%s",
-            bool(image_base64),
-            type(exc).__name__,
-        )
-        return None
+    for candidate_model in _build_model_failover_chain(model_name):
+        try:
+            structured_llm = _get_planner_structured_llm(
+                api_key,
+                candidate_model,
+                has_image=bool(image_base64),
+            )
+            result = structured_llm.invoke(messages)
+            if isinstance(result, GeminiPlannerIntent):
+                return result
+            if result is not None:
+                return GeminiPlannerIntent.model_validate(result)
+        except Exception as exc:
+            logger.warning(
+                "Gemini plan intent attempt failed; model=%s has_image=%s error_type=%s",
+                candidate_model,
+                bool(image_base64),
+                type(exc).__name__,
+            )
+    return None
 
 
 def run_conversational_chat_with_gemini(
@@ -503,7 +779,7 @@ def run_conversational_chat_with_gemini(
     image_base64: str | None = None,
     image_mime_type: str | None = None,
 ) -> GeminiChatTurnOutput | None:
-    """إدارة دور حوار طبيعي عبر Gemini مع فصل الرسائل وبيانات المنصة الحية ودعم صورة الإلهام."""
+    """إدارة دور حوار طبيعي ذكي وسريع عبر Gemini مع احتياط متعدد النماذج وفصل الرسائل وبيانات المنصة الحية."""
     creds = _resolve_runtime_llm_credentials()
     if creds is None:
         return None
@@ -520,8 +796,8 @@ def run_conversational_chat_with_gemini(
         elif turn.role == "assistant":
             messages.append(AIMessage(content=trimmed))
 
-    categories_json = json.dumps(active_categories[:15], ensure_ascii=False)
-    context_json = json.dumps(context_payload, ensure_ascii=False)
+    categories_json = json.dumps(active_categories[:15], ensure_ascii=False, separators=(",", ":"))
+    context_json = json.dumps(context_payload, ensure_ascii=False, separators=(",", ":"))
     cand_limit = (
         MAX_IMAGE_CANDIDATE_PRODUCTS_IN_PROMPT
         if image_base64
@@ -530,21 +806,22 @@ def run_conversational_chat_with_gemini(
     candidates_json = json.dumps(
         (candidates_summary or [])[:cand_limit],
         ensure_ascii=False,
+        separators=(",", ":"),
     )
-    snapshot_json = json.dumps(platform_snapshot or {}, ensure_ascii=False)
+    snapshot_json = (
+        json.dumps(platform_snapshot, ensure_ascii=False, separators=(",", ":"))
+        if platform_snapshot
+        else "{}"
+    )
 
     prompt_text = (
-        "التصنيفات الفعالة:\n"
-        f"<active_categories_json>\n{categories_json}\n</active_categories_json>\n"
-        "بيانات المنصة الحية:\n"
-        f"<platform_snapshot_json>\n{snapshot_json}\n</platform_snapshot_json>\n"
-        "المنتجات المرشحة:\n"
-        f"<candidate_products_json>\n{candidates_json}\n</candidate_products_json>\n"
-        "السياق:\n"
-        f"<current_context_json>\n{context_json}\n</current_context_json>\n"
+        f"<active_categories_json>{categories_json}</active_categories_json>\n"
+        f"<platform_snapshot_json>{snapshot_json}</platform_snapshot_json>\n"
+        f"<candidate_products_json>{candidates_json}</candidate_products_json>\n"
+        f"<current_context_json>{context_json}</current_context_json>\n"
         f"<voice_mode>{'true' if voice_mode else 'false'}</voice_mode>\n"
         f"صورة: {'نعم' if image_base64 else 'لا'}\n"
-        f"<user_message>\n{message}\n</user_message>"
+        f"<user_message>{message}</user_message>"
     )
 
     messages.append(
@@ -555,23 +832,24 @@ def run_conversational_chat_with_gemini(
         )
     )
 
-    try:
-        structured_llm = _get_chat_structured_llm(
-            api_key,
-            model_name,
-            has_image=bool(image_base64),
-            voice_mode=bool(voice_mode),
-        )
-        result = structured_llm.invoke(messages)
-        if isinstance(result, GeminiChatTurnOutput):
-            return result
-        if result is None:
-            return None
-        return GeminiChatTurnOutput.model_validate(result)
-    except Exception as exc:
-        logger.warning(
-            "Gemini conversational chat failed; has_image=%s error_type=%s",
-            bool(image_base64),
-            type(exc).__name__,
-        )
-        return None
+    for candidate_model in _build_model_failover_chain(model_name):
+        try:
+            structured_llm = _get_chat_structured_llm(
+                api_key,
+                candidate_model,
+                has_image=bool(image_base64),
+                voice_mode=bool(voice_mode),
+            )
+            result = structured_llm.invoke(messages)
+            if isinstance(result, GeminiChatTurnOutput):
+                return result
+            if result is not None:
+                return GeminiChatTurnOutput.model_validate(result)
+        except Exception as exc:
+            logger.warning(
+                "Gemini conversational chat attempt failed; model=%s has_image=%s error_type=%s",
+                candidate_model,
+                bool(image_base64),
+                type(exc).__name__,
+            )
+    return None

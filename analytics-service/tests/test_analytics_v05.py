@@ -244,3 +244,65 @@ def test_analytics_uses_gemini_when_valid_and_falls_back_on_hallucinated_numbers
         )
         is None
     )
+
+
+def test_analytics_fails_over_across_models_and_sets_zero_thinking_budget(
+    client, monkeypatch
+):
+    import json as _json
+    from services import gemini_summary
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("SUMMARY_MODEL_NAME", "gemini-flash-lite-latest")
+
+    seen_urls: list[str] = []
+    seen_thinking: list[dict | None] = []
+
+    class _FakeOkResp:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self):
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    valid_json = _json.dumps(
+        {
+            "summary": "تحليل ذكي: المنصة تضم 10 متاجر و99 منتجًا و240 إعجابًا.",
+            "recommendations": [
+                {
+                    "title": "متابعة المتاجر المعلّقة",
+                    "recommendation": "مراجعة 3 متاجر معلّقة لزيادة التنوع.",
+                    "reason": "تمثل 3 متاجر معلّقة نموًا إضافيًا.",
+                    "priority": "high",
+                    "based_on_metrics": ["pending_stores"],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    def _fake_urlopen(req, timeout=None):
+        seen_urls.append(req.full_url)
+        body = _json.loads(req.data.decode("utf-8"))
+        seen_thinking.append(body["generationConfig"].get("thinkingConfig"))
+        if len(seen_urls) == 1:
+            raise TimeoutError("transient timeout")
+        payload = _json.dumps(
+            {"candidates": [{"content": {"parts": [{"text": valid_json}]}}]}
+        ).encode("utf-8")
+        return _FakeOkResp(payload)
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    resp = client.post("/api/v1/analytics/platform-insights", json=_platform_metrics())
+    assert resp.status_code == 200
+    assert resp.get_json()["source"] == "gemini"
+    assert "gemini-flash-lite-latest" in seen_urls[0]
+    assert "gemini-3.1-flash-lite-preview" in seen_urls[1]
+    assert seen_thinking[0] is None
+    assert seen_thinking[1] == {"thinkingBudget": 0}

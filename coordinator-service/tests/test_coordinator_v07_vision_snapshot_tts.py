@@ -315,3 +315,73 @@ def test_yemeni_dialect_understanding_in_fallback_and_planner(client, monkeypatc
     assert data["extracted_context"]["governorate_name"] == "إب"
     assert data["extracted_context"]["district_name"] == "الظهار"
     assert len(data["plan"]["selected_items"]) >= 1
+
+
+def test_fast_rest_chat_fails_over_on_transient_model_error_and_prompts_msa(
+    client, monkeypatch
+):
+    from services import gemini_service as gemini_module
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL_NAME", "gemini-flash-lite-latest")
+
+    attempted_models: list[str] = []
+
+    def _fake_post(api_key, model_name, payload, *, timeout_sec):
+        attempted_models.append(model_name)
+        assert "voice_mode" in str(payload["contents"])
+        if len(attempted_models) == 1:
+            raise TimeoutError("transient 503/timeout")
+        assert payload["generationConfig"].get("thinkingConfig") == {"thinkingBudget": 0}
+        return {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": (
+                                    '{"action":"chat","reply":"أهلًا بكِ، أنصح باختيار باقة ورد مع عطر راقٍ وتنسيق متناسق.",'
+                                    '"extracted_context":{},"is_platform_inquiry":false}'
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+    gemini_module._planner_llm_clients.clear()
+    monkeypatch.setattr(gemini_module, "_post_gemini_rest", _fake_post)
+
+    resp = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "اقترح لي فكرة هدية راقية",
+            "voice_mode": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["source"] == "gemini"
+    assert "أهلًا بكِ" in data["reply"]
+    assert attempted_models[0] == "gemini-flash-lite-latest"
+    assert attempted_models[1] == "gemini-3.1-flash-lite-preview"
+    assert "العربية الفصحى القوية" in gemini_module.CONVERSATIONAL_CHAT_SYSTEM_PROMPT
+
+
+def test_smart_conversational_fallback_answers_advice_without_saying_idk(
+    client, monkeypatch
+):
+    monkeypatch.setattr(
+        "services.chat_service.run_conversational_chat_with_gemini",
+        lambda **_k: None,
+    )
+    resp = client.post(
+        "/api/v1/coordinator/chat",
+        json={"message": "اقترح لي أفكار لتنسيق هدية جميلة بدون ذكر ميزانية"},
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["source"] == "fallback"
+    assert "لا أعرف" not in data["reply"]
+    assert "أنصح" in data["reply"]

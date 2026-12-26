@@ -17,7 +17,12 @@ from schemas.analytics import Recommendation
 
 logger = logging.getLogger(__name__)
 
-ANALYTICS_LLM_TIMEOUT_SECONDS = 8.0
+ANALYTICS_LLM_TIMEOUT_SECONDS = 5.0
+FAST_ANALYTICS_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
 
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _SENSITIVE_PATTERNS = (
@@ -110,47 +115,71 @@ def refine_analytics_with_gemini(
         f"الملخص المرجعي:\n{fallback_summary}"
     )
 
-    body = json.dumps(
-        {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 900,
-                "responseMimeType": "application/json",
-            },
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-    endpoint = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-    )
-    req = urllib.request.Request(
-        endpoint,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
+    failover_models: list[str] = []
+    for candidate_model in (model_name, *FAST_ANALYTICS_MODELS):
+        clean_model = (candidate_model or "").strip()
+        if clean_model and clean_model != "pending-model" and clean_model not in failover_models:
+            failover_models.append(clean_model)
 
     timeout_sec = min(float(ANALYTICS_TIMEOUT), ANALYTICS_LLM_TIMEOUT_SECONDS)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            raw_response = json.loads(resp.read().decode("utf-8"))
-        candidates = raw_response.get("candidates") or []
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        raw_text = "".join(str(p.get("text", "")) for p in parts).strip()
-        if not raw_text:
-            return None
-        parsed = _GeminiAnalyticsOutput.model_validate_json(raw_text)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, OSError) as exc:
-        logger.warning("Analytics Gemini refinement failed; error_type=%s", type(exc).__name__)
-        return None
-    except Exception as exc:
-        logger.warning("Analytics Gemini refinement error; error_type=%s", type(exc).__name__)
+    parsed: _GeminiAnalyticsOutput | None = None
+    for candidate_model in failover_models:
+        generation_config: dict = {
+            "temperature": 0.2,
+            "maxOutputTokens": 900,
+            "responseMimeType": "application/json",
+        }
+        if "gemini-3" in candidate_model or "gemini-2.5" in candidate_model:
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+
+        body = json.dumps(
+            {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": generation_config,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
+        )
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                raw_response = json.loads(resp.read().decode("utf-8"))
+            candidates = raw_response.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            raw_text = "".join(str(p.get("text", "")) for p in parts).strip()
+            if not raw_text:
+                continue
+            parsed = _GeminiAnalyticsOutput.model_validate_json(raw_text)
+            break
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, OSError) as exc:
+            logger.warning(
+                "Analytics Gemini refinement attempt failed; model=%s error_type=%s",
+                candidate_model,
+                type(exc).__name__,
+            )
+            continue
+        except Exception as exc:
+            logger.warning(
+                "Analytics Gemini refinement error; model=%s error_type=%s",
+                candidate_model,
+                type(exc).__name__,
+            )
+            continue
+
+    if parsed is None:
         return None
 
     combined_output = parsed.summary + " " + " ".join(
