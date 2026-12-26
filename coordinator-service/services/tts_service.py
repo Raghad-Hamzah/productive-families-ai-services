@@ -66,10 +66,23 @@ _COMMON_WORD_DIACRITICS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![\w\u064B-\u065F])خطوبة(?![\w\u064B-\u065F])"), "خُطوبَة"),
     (re.compile(r"(?<![\w\u064B-\u065F])عسل(?![\w\u064B-\u065F])"), "عَسَل"),
     (re.compile(r"(?<![\w\u064B-\u065F])قهوة(?![\w\u064B-\u065F])"), "قَهْوَة"),
+    (re.compile(r"(?<![\w\u064B-\u065F])تنسيق(?![\w\u064B-\u065F])"), "تَنْسيق"),
+    (re.compile(r"(?<![\w\u064B-\u065F])هدية(?![\w\u064B-\u065F])"), "هَدِيَّة"),
+    (re.compile(r"(?<![\w\u064B-\u065F])مناسبة(?![\w\u064B-\u065F])"), "مُناسَبَة"),
+    (re.compile(r"(?<![\w\u064B-\u065F])ضيافة(?![\w\u064B-\u065F])"), "ضِيافَة"),
 )
 
 _tts_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 _tts_cache_lock = threading.Lock()
+_tts_loop_lock = threading.Lock()
+_tts_loop: asyncio.AbstractEventLoop | None = None
+_tts_thread: threading.Thread | None = None
+_tts_connector: object | None = None
+
+try:
+    import aiohttp as _aiohttp  # type: ignore[import-untyped]
+except Exception:  # pragma: no cover
+    _aiohttp = None
 
 
 class TtsUnavailableError(RuntimeError):
@@ -103,8 +116,68 @@ def clean_text_for_speech(raw_text: str) -> str:
     return text.strip()
 
 
+def _ensure_tts_loop() -> asyncio.AbstractEventLoop:
+    """تشغيل حلقة أحداث مستمرة لنطق أسرع عبر إعادة استخدام اتصال TLS/TCP."""
+    global _tts_loop, _tts_thread
+    if _tts_loop is not None and _tts_loop.is_running():
+        return _tts_loop
+    with _tts_loop_lock:
+        if _tts_loop is not None and _tts_loop.is_running():
+            return _tts_loop
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _runner() -> None:
+            asyncio.set_event_loop(loop)
+            ready.set()
+            loop.run_forever()
+
+        thread = threading.Thread(target=_runner, name="coordinator-tts-loop", daemon=True)
+        thread.start()
+        ready.wait(timeout=2.0)
+        _tts_loop = loop
+        _tts_thread = thread
+        return loop
+
+
+def _get_active_loop_connector():
+    global _tts_connector
+    if _aiohttp is None:
+        return None
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    if running is not _tts_loop:
+        return None
+    if _tts_connector is None or getattr(_tts_connector, "closed", False):
+        _tts_connector = _aiohttp.TCPConnector(limit=8, ttl_dns_cache=300)
+    return _tts_connector
+
+
+def _reset_tts_connector() -> None:
+    global _tts_connector
+    conn = _tts_connector
+    _tts_connector = None
+    if conn is not None and _tts_loop is not None and _tts_loop.is_running():
+        try:
+            asyncio.run_coroutine_threadsafe(conn.close(), _tts_loop)
+        except Exception:
+            pass
+
+
+def _run_tts_coro(coro):
+    loop = _ensure_tts_loop()
+    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    return future.result(timeout=20.0)
+
+
 async def _synthesize_edge_tts(text: str, voice: str, *, rate: str = DEFAULT_TTS_RATE) -> bytes:
-    communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+    connector = _get_active_loop_connector()
+    kwargs: dict = {"text": text, "voice": voice, "rate": rate}
+    if connector is not None:
+        kwargs["connector"] = connector
+    communicate = edge_tts.Communicate(**kwargs)
     chunks: list[bytes] = []
     async for chunk in communicate.stream():
         if chunk.get("type") == "audio" and chunk.get("data"):
@@ -165,7 +238,7 @@ def synthesize_arabic_speech(
 
     for candidate_voice in candidates:
         try:
-            audio_bytes = asyncio.run(
+            audio_bytes = _run_tts_coro(
                 _synthesize_edge_tts(cleaned, candidate_voice, rate=resolved_rate)
             )
             if audio_bytes:
@@ -173,6 +246,7 @@ def synthesize_arabic_speech(
                 return audio_bytes, "audio/mpeg"
         except Exception as exc:
             last_exc = exc
+            _reset_tts_connector()
             logger.warning(
                 "TTS synthesis attempt failed; voice=%s error_type=%s",
                 candidate_voice,

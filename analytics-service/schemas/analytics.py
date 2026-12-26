@@ -68,14 +68,19 @@ class MerchantInsightsRequest(BaseModel):
     metrics: MerchantMetrics
 
 
+IconKey = Literal["alert", "offer", "stock", "growth", "campaign"]
+
+
 class Recommendation(BaseModel):
-    """توصية مبنية على مؤشرات مستلمة فقط."""
+    """توصية بصيغة إشعار عملي موجز مبني على مؤشرات مستلمة فقط."""
 
     title: str
     recommendation: str
     reason: str
     priority: Literal["low", "medium", "high"]
     based_on_metrics: list[str] = Field(min_length=1)
+    icon_key: IconKey = "growth"
+    action_label: str | None = Field(default=None, max_length=40)
 
 
 class MerchantInsightsResponse(BaseModel):

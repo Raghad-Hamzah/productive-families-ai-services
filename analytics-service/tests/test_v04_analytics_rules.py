@@ -134,9 +134,11 @@ def test_summary_keeps_sar_and_yer_values_separate(client):
         }),
     )
     assert response.status_code == 200
-    summary = response.get_json()["summary"]
-    assert "450.25 SAR" in summary
-    assert "120000.50 YER" in summary
+    body = response.get_json()
+    assert body["based_on_metrics"]["total_order_value_sar"] == "450.25"
+    assert body["based_on_metrics"]["total_order_value_yer"] == "120000.50"
+    assert len(body["summary"].split()) <= 20
+    assert "مبيعات" not in body["summary"]
 
 
 @pytest.mark.parametrize(

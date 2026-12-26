@@ -88,12 +88,66 @@ def test_merchant_diagnostic_insights_detect_likes_category_and_pricing_without_
     titles = [rec["title"] for rec in data["recommendations"]]
     assert any("الإعجابات" in title for title in titles)
     assert any("تنويع" in title for title in titles)
-    assert any("SAR" in title for title in titles)
-    assert any("YER" in title for title in titles)
     assert data["based_on_metrics"]["followers_count"] == 18
     assert data["based_on_metrics"]["total_likes"] == 45
     assert "18" in data["summary"]
     assert "45" in data["summary"]
+    assert "مبيعات" not in data["summary"]
+    assert len(data["summary"].split()) <= 20
+    for rec in data["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
+
+
+def test_notification_cards_enforce_word_limits_icons_and_no_sales_focus(client, monkeypatch):
+    monkeypatch.setattr(
+        "services.analytics_service.refine_analytics_with_gemini",
+        lambda **_k: None,
+    )
+    metrics = _rich_merchant_metrics()
+    metrics["rejected_orders"] = 4
+    metrics["total_orders"] = 10
+    metrics["completed_orders"] = 6
+    metrics["low_demand_products"] = [
+        {"product_id": 19, "product_name": "كيك منزلي فاخر بالزعفران", "orders_count": 0}
+    ]
+    res = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={"store_id": 702, "metrics": metrics},
+    )
+    assert res.status_code == 200
+    body = res.get_json()
+    assert len(body["summary"].split()) <= 20
+    for rec in body["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
+        assert "مبيعات" not in rec["title"]
+        assert "مبيعات" not in rec["recommendation"]
+        assert "مبيعات" not in rec["reason"]
+    rejected_card = next(
+        r for r in body["recommendations"] if r["based_on_metrics"] == ["rejected_orders", "total_orders"]
+    )
+    assert rejected_card["title"] == "ارتفاع الطلبات المرفوضة"
+    assert rejected_card["reason"] == "4 طلبات مرفوضة من 10"
+    assert rejected_card["icon_key"] == "alert"
+    assert rejected_card["action_label"] == "مراجعة الطلبات"
+
+    plat = client.post("/api/v1/analytics/platform-insights", json=_platform_metrics())
+    assert plat.status_code == 200
+    plat_body = plat.get_json()
+    assert len(plat_body["summary"].split()) <= 20
+    for rec in plat_body["recommendations"]:
+        assert 3 <= len(rec["title"].split()) <= 6
+        assert len(rec["recommendation"].split()) <= 15
+        assert len(rec["reason"].split()) <= 10
+        assert rec["icon_key"] in {"alert", "offer", "stock", "growth", "campaign"}
+        assert rec["action_label"]
 
 
 def test_platform_insights_valid_metrics_fallback(client, monkeypatch):
@@ -244,3 +298,65 @@ def test_analytics_uses_gemini_when_valid_and_falls_back_on_hallucinated_numbers
         )
         is None
     )
+
+
+def test_analytics_fails_over_across_models_and_sets_zero_thinking_budget(
+    client, monkeypatch
+):
+    import json as _json
+    from services import gemini_summary
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("SUMMARY_MODEL_NAME", "gemini-flash-lite-latest")
+
+    seen_urls: list[str] = []
+    seen_thinking: list[dict | None] = []
+
+    class _FakeOkResp:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self):
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    valid_json = _json.dumps(
+        {
+            "summary": "تحليل ذكي: المنصة تضم 10 متاجر و99 منتجًا و240 إعجابًا.",
+            "recommendations": [
+                {
+                    "title": "متابعة المتاجر المعلّقة",
+                    "recommendation": "مراجعة 3 متاجر معلّقة لزيادة التنوع.",
+                    "reason": "تمثل 3 متاجر معلّقة نموًا إضافيًا.",
+                    "priority": "high",
+                    "based_on_metrics": ["pending_stores"],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    def _fake_urlopen(req, timeout=None):
+        seen_urls.append(req.full_url)
+        body = _json.loads(req.data.decode("utf-8"))
+        seen_thinking.append(body["generationConfig"].get("thinkingConfig"))
+        if len(seen_urls) == 1:
+            raise TimeoutError("transient timeout")
+        payload = _json.dumps(
+            {"candidates": [{"content": {"parts": [{"text": valid_json}]}}]}
+        ).encode("utf-8")
+        return _FakeOkResp(payload)
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    resp = client.post("/api/v1/analytics/platform-insights", json=_platform_metrics())
+    assert resp.status_code == 200
+    assert resp.get_json()["source"] == "gemini"
+    assert "gemini-flash-lite-latest" in seen_urls[0]
+    assert "gemini-3.1-flash-lite-preview" in seen_urls[1]
+    assert seen_thinking[0] is None
+    assert seen_thinking[1] == {"thinkingBudget": 0}

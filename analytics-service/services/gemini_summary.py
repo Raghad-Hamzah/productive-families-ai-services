@@ -17,7 +17,12 @@ from schemas.analytics import Recommendation
 
 logger = logging.getLogger(__name__)
 
-ANALYTICS_LLM_TIMEOUT_SECONDS = 8.0
+ANALYTICS_LLM_TIMEOUT_SECONDS = 5.0
+FAST_ANALYTICS_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
 
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _SENSITIVE_PATTERNS = (
@@ -29,8 +34,13 @@ _SENSITIVE_PATTERNS = (
 
 
 class _GeminiAnalyticsOutput(BaseModel):
-    summary: str = Field(min_length=10, max_length=1500)
+    summary: str = Field(min_length=10, max_length=300)
     recommendations: list[Recommendation] = Field(default_factory=list, min_length=1, max_length=8)
+
+
+def _clamp_words(text: str, max_words: int) -> str:
+    words = str(text or "").strip().split()
+    return " ".join(words[:max_words])
 
 
 def resolve_analytics_llm_credentials() -> tuple[str, str] | None:
@@ -95,13 +105,19 @@ def refine_analytics_with_gemini(
     grounded_corpus = f"{metrics_json} {recs_json} {fallback_summary} {grounded_extra} 20 100 0"
 
     system_instruction = (
-        "أنت محلل بيانات ذكي وتشخيصي لمنصة «نتاج» للأسر المنتجة.\n"
+        "أنت محلل بيانات ذكي لمنصة «نتاج» للأسر المنتجة.\n"
         f"النطاق الحالي: {'تحليل متجر تاجر' if scope == 'merchant' else 'تحليل الإدارة الشاملة للمنصة'}.\n"
         "قواعد صارمة غير قابلة للتجاوز:\n"
-        "1. اعتمد فقط على الأرقام والحقول الموجودة في <metrics_json> و<base_recommendations_json>.\n"
-        "2. يُمنع منعًا باتًا اختراع أي أرقام أو نسب أو أسماء منتجات أو محافظات غير موجودة في المدخلات، ولا تدمج SAR مع YER أبدًا. اكتب رمزي العملة SAR وYER مباشرة بعد كل مبلغ (مثال: 450.25 SAR و120000.50 YER).\n"
-        "3. قدّم ملخصًا تشخيصيًا عربيًا واضحًا واحترافيًا وعمليًا، وأعد صياغة أو ترتيب التوصيات بأسلوب تنفيذي مفيد مع الإبقاء على based_on_metrics بدقة من أسماء الحقول الحقيقية.\n"
-        "4. أعد JSON فقط بالبنية: {\"summary\": \"...\", \"recommendations\": [{\"title\": \"...\", \"recommendation\": \"...\", \"reason\": \"...\", \"priority\": \"high|medium|low\", \"based_on_metrics\": [\"...\"]}]}"
+        "1. اعتمد فقط على الطلبات والإعجابات والمتابعات والعروض وحالات المنتجات والمتاجر في <metrics_json> و<base_recommendations_json>.\n"
+        "2. يُمنع منعًا باتًا اختراع أي أرقام أو نسب أو أسماء، ويُمنع ذكر المبيعات أو الإيرادات أو المبالغ المالية الوهمية، ولا تدمج SAR مع YER أبدًا.\n"
+        "3. صُغ المخرجات بأسلوب إشعارات قصيرة ومنظمة بدقة:\n"
+        "   - summary: سطر واحد موجز جدًا (≤ 20 كلمة).\n"
+        "   - title: عنوان إشعار قصير جدًا (3–6 كلمات مثل: ارتفاع الطلبات المرفوضة).\n"
+        "   - recommendation: جملة تنفيذية واحدة قصيرة (≤ 15 كلمة).\n"
+        "   - reason: رقم وحقيقة واحدة مختصرة جدًا (≤ 10 كلمات مثل: 4 طلبات مرفوضة من 10).\n"
+        "   - icon_key: أحد القيم (alert | offer | stock | growth | campaign).\n"
+        "   - action_label: نص إجراء قصير (مثل: مراجعة الطلبات أو إضافة عرض).\n"
+        "4. أعد JSON فقط بالبنية: {\"summary\": \"...\", \"recommendations\": [{\"title\": \"...\", \"recommendation\": \"...\", \"reason\": \"...\", \"priority\": \"high|medium|low\", \"based_on_metrics\": [\"...\"], \"icon_key\": \"alert|offer|stock|growth|campaign\", \"action_label\": \"...\"}]}"
     )
 
     user_prompt = (
@@ -110,47 +126,71 @@ def refine_analytics_with_gemini(
         f"الملخص المرجعي:\n{fallback_summary}"
     )
 
-    body = json.dumps(
-        {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 900,
-                "responseMimeType": "application/json",
-            },
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-    endpoint = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-    )
-    req = urllib.request.Request(
-        endpoint,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
+    failover_models: list[str] = []
+    for candidate_model in (model_name, *FAST_ANALYTICS_MODELS):
+        clean_model = (candidate_model or "").strip()
+        if clean_model and clean_model != "pending-model" and clean_model not in failover_models:
+            failover_models.append(clean_model)
 
     timeout_sec = min(float(ANALYTICS_TIMEOUT), ANALYTICS_LLM_TIMEOUT_SECONDS)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            raw_response = json.loads(resp.read().decode("utf-8"))
-        candidates = raw_response.get("candidates") or []
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        raw_text = "".join(str(p.get("text", "")) for p in parts).strip()
-        if not raw_text:
-            return None
-        parsed = _GeminiAnalyticsOutput.model_validate_json(raw_text)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, OSError) as exc:
-        logger.warning("Analytics Gemini refinement failed; error_type=%s", type(exc).__name__)
-        return None
-    except Exception as exc:
-        logger.warning("Analytics Gemini refinement error; error_type=%s", type(exc).__name__)
+    parsed: _GeminiAnalyticsOutput | None = None
+    for candidate_model in failover_models:
+        generation_config: dict = {
+            "temperature": 0.2,
+            "maxOutputTokens": 900,
+            "responseMimeType": "application/json",
+        }
+        if "gemini-3" in candidate_model or "gemini-2.5" in candidate_model:
+            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+
+        body = json.dumps(
+            {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": generation_config,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
+        )
+        req = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                raw_response = json.loads(resp.read().decode("utf-8"))
+            candidates = raw_response.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            raw_text = "".join(str(p.get("text", "")) for p in parts).strip()
+            if not raw_text:
+                continue
+            parsed = _GeminiAnalyticsOutput.model_validate_json(raw_text)
+            break
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, IndexError, OSError) as exc:
+            logger.warning(
+                "Analytics Gemini refinement attempt failed; model=%s error_type=%s",
+                candidate_model,
+                type(exc).__name__,
+            )
+            continue
+        except Exception as exc:
+            logger.warning(
+                "Analytics Gemini refinement error; model=%s error_type=%s",
+                candidate_model,
+                type(exc).__name__,
+            )
+            continue
+
+    if parsed is None:
         return None
 
     combined_output = parsed.summary + " " + " ".join(
@@ -167,20 +207,42 @@ def refine_analytics_with_gemini(
         text = re.sub(r"(\d+(?:[.,]\d+)?)\s*(?:ريال يمني|ر\.ي)", r"\1 YER", text)
         return text.strip()
 
-    normalized_summary = _normalize_currency_labels(parsed.summary)
+    normalized_summary = _clamp_words(_normalize_currency_labels(parsed.summary), 20)
 
-    # Preserve exact deterministic priorities and based_on_metrics guarantees when aligning 1:1
+    # Preserve deterministic priorities, icons, action_label fallback, and based_on_metrics guarantees
     if len(parsed.recommendations) == len(fallback_recommendations):
         aligned_recs = [
             Recommendation(
-                title=llm_rec.title,
-                recommendation=_normalize_currency_labels(llm_rec.recommendation),
-                reason=_normalize_currency_labels(llm_rec.reason),
+                title=_clamp_words(llm_rec.title, 6),
+                recommendation=_clamp_words(_normalize_currency_labels(llm_rec.recommendation), 15),
+                reason=_clamp_words(_normalize_currency_labels(llm_rec.reason), 10),
                 priority=base_rec.priority,
                 based_on_metrics=base_rec.based_on_metrics,
+                icon_key=llm_rec.icon_key or base_rec.icon_key,
+                action_label=(
+                    _clamp_words(llm_rec.action_label, 4)
+                    if llm_rec.action_label
+                    else base_rec.action_label
+                ),
             )
             for llm_rec, base_rec in zip(parsed.recommendations, fallback_recommendations)
         ]
         return normalized_summary, aligned_recs
 
-    return normalized_summary, parsed.recommendations
+    clamped_recs = [
+        Recommendation(
+            title=_clamp_words(llm_rec.title, 6),
+            recommendation=_clamp_words(_normalize_currency_labels(llm_rec.recommendation), 15),
+            reason=_clamp_words(_normalize_currency_labels(llm_rec.reason), 10),
+            priority=llm_rec.priority,
+            based_on_metrics=llm_rec.based_on_metrics,
+            icon_key=llm_rec.icon_key,
+            action_label=(
+                _clamp_words(llm_rec.action_label, 4)
+                if llm_rec.action_label
+                else None
+            ),
+        )
+        for llm_rec in parsed.recommendations
+    ]
+    return normalized_summary, clamped_recs
