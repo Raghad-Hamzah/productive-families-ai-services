@@ -384,6 +384,8 @@ class CoordinatorChatRequest(BaseModel):
     image_mime_type: str | None = None
     visually_matched_product_ids: list[int] = Field(default_factory=list)
     guest_count: int | None = Field(default=None, ge=1, le=5000)
+    platform_snapshot: dict | None = None
+    voice_mode: bool = False
 
     @field_validator("message", mode="before")
     @classmethod
@@ -454,6 +456,8 @@ class CoordinatorChatResponse(BaseModel):
     plan: CoordinatorPlanResponse | None = None
     suggested_replies: list[str] = Field(default_factory=list, max_length=4)
     budget_options: list[BudgetOption] = Field(default_factory=list)
+    matched_product_ids: list[int] = Field(default_factory=list)
+    image_match_mode: Literal["exact", "similar", "none"] = "none"
     source: Literal["gemini", "fallback"] = "gemini"
 
 

@@ -97,7 +97,40 @@ _PLATFORM_INQUIRY_SUGGESTIONS: tuple[str, ...] = (
     "كيف أفتح متجرًا وأوثّقه؟",
     "ما طرق الدفع والعملات المدعومة؟",
     "ما التصنيفات المتاحة في المنصة؟",
-    "نسّق لي باقة مناسبة",
+    "ما الحملات والعروض النشطة؟",
+)
+
+_IMAGE_OPTIONS_SUGGESTIONS: tuple[str, ...] = (
+    "طلب هذه المنتجات فقط",
+    "نسّق لي مناسبة حولها",
+    "استفسار عن نتاج",
+)
+
+_IMAGE_SIMILAR_OPTIONS_REPLY = (
+    "هذه منتجات شبيهة بصورتك من متاجر نتاج، هل تودين:\n"
+    "1- طلب هذه المنتجات الشبيهة فقط؟\n"
+    "2- أم ننسّق لك باقة لمناسبة متكاملة حولها؟\n"
+    "3- أم لديك استفسار عن أي خدمة في نتاج؟"
+)
+
+_IMAGE_NO_EXACT_OPTIONS_REPLY = (
+    "لم أجد منتجًا مطابقًا تمامًا لصورتك في الكتالوج، وهذه أقرب الخيارات المتوفرة من متاجر نتاج:\n"
+    "1- طلب هذه المنتجات القريبة فقط؟\n"
+    "2- أم ننسّق لك باقة لمناسبة متكاملة حولها؟\n"
+    "3- أم لديك استفسار عن أي خدمة في نتاج؟"
+)
+
+_IMAGE_VOICE_OPTIONS_REPLY = (
+    "وجدتُ منتجات شبيهة بصورتك من متاجر نِتاج. "
+    "هل تودين طلبها وحدها أم تنسيق باقَة متكاملة حولها؟"
+)
+
+_ORDER_SIMILAR_ONLY_PATTERNS: tuple[str, ...] = (
+    "طلب هذه المنتجات فقط",
+    "اطلب هذه المنتجات فقط",
+    "هذه المنتجات فقط",
+    "المنتجات الشبيهة فقط",
+    "الشبيهة فقط",
 )
 
 _PLATFORM_INQUIRY_PATTERNS: tuple[str, ...] = (
@@ -239,15 +272,203 @@ class CoordinatorChatService:
                 "وإمكانية تثبيت أو تبديل المنتجات وحفظ المحادثات السابقة للرجوع إليها."
             )
         return (
-            "«نتاج» هي منصة للأسر المنتجة تربط العملاء بمنتجات الأسر المحلية بدعم المنسق الذكي. "
-            "يمكن للعملاء التصفح عبر «اكتشف» والعروض والحملات الموسمية، والبحث عبر الخريطة التفاعلية "
-            "أو بالمحافظة والمديرية والسعر، والدفع عند الاستلام أو بالتحويل البنكي للمتاجر الموثقة "
-            "بعملتي الريال اليمني والسعودي منفصلتين. أخبريني إذا رغبتِ بتفاصيل أكثر عن أي ميزة أو بتنسيق باقة."
+            "«نتاج» هي منصة للأسر المنتجة تربط العملاء بمنتجات الأسر المحلية بدعم المنسق الذكي.\n"
+            "• التصفح عبر «اكتشف» والعروض والحملات، والبحث بالخريطة التفاعلية أو @username أو المنطقة.\n"
+            "• الدفع عند الاستلام أو التحويل البنكي للمتاجر الموثقة، بعملتي YER وSAR منفصلتين."
         )
 
     @staticmethod
+    def _is_order_similar_only_request(message: str) -> bool:
+        norm = normalize_arabic(message)
+        return any(normalize_arabic(p) in norm for p in _ORDER_SIMILAR_ONLY_PATTERNS)
+
+    @staticmethod
+    def _compact_platform_snapshot(snapshot: dict | None) -> dict:
+        """تقليص وتنظيم platform_snapshot للحفاظ على سرعة البرومبت مع الإبقاء على الحقائق الحية."""
+        if not isinstance(snapshot, dict) or not snapshot:
+            return {}
+        compact: dict = {}
+        for stat_key in (
+            "approved_stores_count",
+            "active_products_count",
+            "active_offers_count",
+            "active_campaigns_count",
+            "summary",
+        ):
+            if stat_key in snapshot and snapshot[stat_key] is not None:
+                compact[stat_key] = snapshot[stat_key]
+
+        campaigns = snapshot.get("active_campaigns")
+        if isinstance(campaigns, list):
+            compact["active_campaigns"] = campaigns[:10]
+
+        stores = snapshot.get("stores")
+        if isinstance(stores, list):
+            trimmed_stores = []
+            for st in stores[:20]:
+                if not isinstance(st, dict):
+                    continue
+                trimmed_stores.append(
+                    {
+                        k: st[k]
+                        for k in (
+                            "id",
+                            "name",
+                            "username",
+                            "owner_name",
+                            "merchant_name",
+                            "governorate_name",
+                            "district_name",
+                            "is_verified",
+                            "followers_count",
+                            "likes_count",
+                            "active_products_count",
+                            "active_offers_count",
+                            "active_offers",
+                        )
+                        if k in st and st[k] is not None
+                    }
+                )
+            compact["stores"] = trimmed_stores
+
+        products = snapshot.get("products")
+        if isinstance(products, list):
+            trimmed_products = []
+            for pr in products[:20]:
+                if not isinstance(pr, dict):
+                    continue
+                trimmed_products.append(
+                    {
+                        k: pr[k]
+                        for k in (
+                            "id",
+                            "product_id",
+                            "name",
+                            "price",
+                            "effective_price",
+                            "currency",
+                            "store_name",
+                            "category_name",
+                            "has_active_offer",
+                            "likes_count",
+                        )
+                        if k in pr and pr[k] is not None
+                    }
+                )
+            compact["products"] = trimmed_products
+        return compact
+
+    @staticmethod
+    def _answer_from_platform_snapshot(message: str, snapshot: dict | None) -> str | None:
+        """استخراج إجابة دقيقة مباشرة من platform_snapshot عند سؤال المستخدم عن متجر أو تاجر أو حملة أو إحصائية."""
+        if not isinstance(snapshot, dict) or not snapshot:
+            return None
+
+        norm_msg = normalize_arabic(message)
+        lower_msg = message.lower()
+
+        # 1. البحث عن متجر أو تاجر بالاسم أو @username
+        stores = snapshot.get("stores") or []
+        if isinstance(stores, list):
+            for st in stores:
+                if not isinstance(st, dict):
+                    continue
+                store_name = str(st.get("name") or "").strip()
+                username = str(st.get("username") or "").lstrip("@").strip()
+                owner = str(st.get("owner_name") or st.get("merchant_name") or "").strip()
+
+                matched = False
+                if username and (f"@{username.lower()}" in lower_msg or username.lower() in lower_msg):
+                    matched = True
+                elif store_name and len(normalize_arabic(store_name)) >= 3 and normalize_arabic(store_name) in norm_msg:
+                    matched = True
+                elif owner and len(normalize_arabic(owner)) >= 3 and normalize_arabic(owner) in norm_msg:
+                    matched = True
+
+                if matched:
+                    loc = " - ".join(
+                        p for p in (st.get("governorate_name"), st.get("district_name")) if p
+                    )
+                    verified_txt = "موثّق" if st.get("is_verified") else "غير موثّق"
+                    handle = f" (@{username})" if username else ""
+                    owner_line = f"\n• التاجر/المالك: {owner}" if owner else ""
+                    loc_line = f" في {loc}" if loc else ""
+                    return (
+                        f"معلومات متجر «{store_name}»{handle} ({verified_txt}{loc_line}):{owner_line}\n"
+                        f"• المتابعون: {st.get('followers_count', 0)}، الإعجابات: {st.get('likes_count', 0)}\n"
+                        f"• المنتجات النشطة: {st.get('active_products_count', 0)}، العروض النشطة: {st.get('active_offers_count', 0)}"
+                    )
+
+        # 2. البحث عن منتج محدد في snapshot["products"]
+        products = snapshot.get("products") or []
+        if isinstance(products, list):
+            for pr in products:
+                if not isinstance(pr, dict):
+                    continue
+                p_name = str(pr.get("name") or "").strip()
+                if p_name and len(normalize_arabic(p_name)) >= 3 and normalize_arabic(p_name) in norm_msg:
+                    price = pr.get("effective_price", pr.get("price"))
+                    currency = pr.get("currency", "")
+                    store = pr.get("store_name", "")
+                    return (
+                        f"المنتج «{p_name}» متوفر بسعر {price} {currency}"
+                        + (f" من متجر {store}" if store else "")
+                        + f" (الإعجابات: {pr.get('likes_count', 0)})."
+                    )
+
+        # 3. الاستفسار عن الحملات الموسمية النشطة
+        if any(k in norm_msg for k in ("حمله", "حملات", "موسميه", "رمضان")) and not any(
+            k in norm_msg for k in _BUNDLE_COMMAND_PATTERNS
+        ):
+            campaigns = snapshot.get("active_campaigns") or []
+            if isinstance(campaigns, list) and campaigns:
+                titles = []
+                for c in campaigns[:5]:
+                    if isinstance(c, dict):
+                        titles.append(str(c.get("title") or c.get("name") or "").strip())
+                    else:
+                        titles.append(str(c).strip())
+                clean_titles = [t for t in titles if t]
+                if clean_titles:
+                    lines = "\n".join(f"• {t}" for t in clean_titles)
+                    return f"الحملات الموسمية النشطة حاليًا في نتاج:\n{lines}"
+            count = snapshot.get("active_campaigns_count")
+            if count is not None:
+                return f"عدد الحملات الموسمية النشطة حاليًا في نتاج هو {count}."
+
+        # 4. الاستفسار عن أشهر المتاجر أو الأكثر تفاعلاً / متابعة
+        if any(k in norm_msg for k in ("اشهر متجر", "اكثر متابعه", "اكثر تفاعل", "اكثر اعجاب", "افضل متاجر", "ابرز المتاجر")) and stores:
+            top_stores = sorted(
+                [s for s in stores if isinstance(s, dict)],
+                key=lambda s: (int(s.get("followers_count") or 0), int(s.get("likes_count") or 0)),
+                reverse=True,
+            )[:3]
+            if top_stores:
+                lines = "\n".join(
+                    f"{idx}- {s.get('name')} ({s.get('followers_count', 0)} متابع، {s.get('likes_count', 0)} إعجاب)"
+                    for idx, s in enumerate(top_stores, start=1)
+                )
+                return f"أبرز المتاجر تفاعلًا في نتاج حاليًا:\n{lines}"
+
+        # 5. الاستفسار عن إحصائيات المنصة
+        if any(k in norm_msg for k in ("كم عدد", "احصائيات", "كم متجر", "كم منتج", "كم عرض", "عدد المتاجر", "عدد المنتجات", "عدد العروض")):
+            parts = []
+            if snapshot.get("approved_stores_count") is not None:
+                parts.append(f"• المتاجر المعتمدة: {snapshot['approved_stores_count']}")
+            if snapshot.get("active_products_count") is not None:
+                parts.append(f"• المنتجات النشطة: {snapshot['active_products_count']}")
+            if snapshot.get("active_offers_count") is not None:
+                parts.append(f"• العروض النشطة: {snapshot['active_offers_count']}")
+            if snapshot.get("active_campaigns_count") is not None:
+                parts.append(f"• الحملات النشطة: {snapshot['active_campaigns_count']}")
+            if parts:
+                return "إحصائيات منصة نتاج الحية حاليًا:\n" + "\n".join(parts)
+
+        return None
+
+    @staticmethod
     def _build_candidates_summary(request: CoordinatorChatRequest) -> list[dict]:
-        """تجهيز ملخص مضغوط للمرشحين الحقيقيين ليتمكن Gemini من مطابقة صورة الإلهام والكتالوج مباشرة."""
+        """تجهيز ملخص مضغوط للمرشحين: 25 للمحادثة السريعة، و35 مع الوصف عند تحليل صورة."""
         visual_set = set(request.visually_matched_product_ids)
         in_stock = [c for c in request.candidates if c.quantity > 0]
         ordered = sorted(
@@ -260,17 +481,21 @@ class CoordinatorChatService:
             ),
             reverse=True,
         )
-        return [
-            {
+        include_desc = bool(request.image_base64)
+        limit = 35 if include_desc else 25
+        summary = []
+        for item in ordered[:limit]:
+            entry = {
                 "id": item.product_id,
                 "name": item.name[:80],
                 "category": item.category_name[:50],
                 "price": str(item.effective_price),
                 "currency": item.currency,
-                "description": (item.description or "")[:80],
             }
-            for item in ordered[:40]
-        ]
+            if include_desc and item.description:
+                entry["desc"] = item.description[:80]
+            summary.append(entry)
+        return summary
 
     @staticmethod
     def _build_enriched_context_payload(request: CoordinatorChatRequest) -> dict:
@@ -684,9 +909,44 @@ class CoordinatorChatService:
             cat.model_dump(mode="json") for cat in request.active_categories
         ]
         candidates_summary = self._build_candidates_summary(request)
-        deterministic_platform_inquiry = (
-            not request.image_base64 and self._is_platform_inquiry(request.message)
+        compact_snapshot = self._compact_platform_snapshot(request.platform_snapshot)
+        snapshot_direct_answer = (
+            None
+            if request.image_base64
+            else self._answer_from_platform_snapshot(request.message, compact_snapshot)
         )
+        deterministic_platform_inquiry = (
+            not request.image_base64
+            and (self._is_platform_inquiry(request.message) or snapshot_direct_answer is not None)
+        )
+
+        # معالجة خيار "طلب هذه المنتجات فقط" بعد عرض المنتجات الشبيهة بالصورة
+        if not request.image_base64 and self._is_order_similar_only_request(request.message):
+            prior_matched = (
+                list(request.context.visually_matched_product_ids)
+                if request.context
+                else []
+            )
+            order_reply = (
+                "يمكنكِ فتح بطاقات المنتجات الظاهرة أعلاه لإضافتها إلى السلة، أو سؤالي عن أي منتج منها."
+                if request.voice_mode
+                else (
+                    "ممتاز، يمكنكِ الآن:\n"
+                    "1- فتح بطاقات المنتجات الظاهرة أعلاه وإضافتها مباشرة إلى السلة.\n"
+                    "2- أو سؤالي عن أي منتج محدد منها لتوضيح تفاصيله."
+                )
+            )
+            return CoordinatorChatResponse(
+                action="chat",
+                reply=order_reply,
+                extracted_context=self._merge_contexts(request.context, ChatExtractedContext()),
+                plan=None,
+                suggested_replies=["استفسار عن منتج", "نسّق لي مناسبة حولها", "استفسار عن نتاج"],
+                budget_options=[],
+                matched_product_ids=prior_matched,
+                image_match_mode=("similar" if prior_matched else "none"),
+                source="fallback",
+            )
 
         gemini_turn = run_conversational_chat_with_gemini(
             message=request.message,
@@ -694,6 +954,8 @@ class CoordinatorChatService:
             context_payload=context_dict,
             active_categories=categories_list,
             candidates_summary=candidates_summary,
+            platform_snapshot=compact_snapshot,
+            voice_mode=request.voice_mode,
             image_base64=request.image_base64,
             image_mime_type=request.image_mime_type,
         )
@@ -703,6 +965,23 @@ class CoordinatorChatService:
             if request.guest_count is not None
             else self._extract_guest_count(request.message)
         )
+
+        def _resolve_image_matches(turn) -> tuple[list[int], str]:
+            if not request.image_base64:
+                return [], "none"
+            valid_ids = {c.product_id for c in request.candidates}
+            abrar_ids = list(request.visually_matched_product_ids)
+            llm_ids = (
+                [pid for pid in turn.matched_product_ids if pid in valid_ids]
+                if turn is not None
+                else []
+            )
+            combined = list(dict.fromkeys([*abrar_ids, *llm_ids]))
+            if not combined:
+                return [], "none"
+            if turn is not None and turn.exact_visual_match_found and llm_ids and not abrar_ids:
+                return combined, "exact"
+            return combined, "similar"
 
         if gemini_turn is not None:
             reply = gemini_turn.reply.strip()
@@ -723,21 +1002,16 @@ class CoordinatorChatService:
                     gemini_turn.removed_slot_keys,
                 )
             )
-            valid_candidate_ids = {c.product_id for c in request.candidates}
-            llm_matched_ids = [
-                pid for pid in gemini_turn.matched_product_ids if pid in valid_candidate_ids
-            ]
-            combined_visual_ids = list(
-                dict.fromkeys(
-                    [
-                        *refined_extracted.visually_matched_product_ids,
-                        *request.visually_matched_product_ids,
-                        *llm_matched_ids,
-                    ]
+            resolved_matched_ids, resolved_match_mode = _resolve_image_matches(gemini_turn)
+            if resolved_matched_ids:
+                refined_extracted.visually_matched_product_ids = list(
+                    dict.fromkeys(
+                        [
+                            *refined_extracted.visually_matched_product_ids,
+                            *resolved_matched_ids,
+                        ]
+                    )
                 )
-            )
-            if combined_visual_ids:
-                refined_extracted.visually_matched_product_ids = combined_visual_ids
             if refined_extracted.guest_count is None and explicit_guest_count is not None:
                 refined_extracted.guest_count = explicit_guest_count
 
@@ -762,6 +1036,27 @@ class CoordinatorChatService:
                 and merged.budget > 0
                 and merged.currency in ("SAR", "YER")
             )
+
+            # عند رفع صورة دون ميزانية/مناسبة: عرض المنتجات الشبيهة والخيارات المرتبة فورًا دون بدء التخطيط
+            if request.image_base64 and not has_valid_budget_currency:
+                if request.voice_mode:
+                    img_reply = _IMAGE_VOICE_OPTIONS_REPLY
+                elif resolved_matched_ids:
+                    img_reply = _IMAGE_SIMILAR_OPTIONS_REPLY
+                else:
+                    img_reply = _IMAGE_NO_EXACT_OPTIONS_REPLY
+                return CoordinatorChatResponse(
+                    action="chat",
+                    reply=img_reply,
+                    extracted_context=merged,
+                    plan=None,
+                    suggested_replies=list(_IMAGE_OPTIONS_SUGGESTIONS),
+                    budget_options=[],
+                    matched_product_ids=resolved_matched_ids,
+                    image_match_mode=resolved_match_mode,
+                    source="gemini",
+                )
+
             has_subject = bool(
                 merged.occasion
                 or merged.preferences
@@ -842,6 +1137,8 @@ class CoordinatorChatService:
                         gemini_turn.suggested_replies,
                         has_plan=True,
                     ),
+                    matched_product_ids=resolved_matched_ids,
+                    image_match_mode=resolved_match_mode,
                     source="gemini",
                 )
 
@@ -869,6 +1166,8 @@ class CoordinatorChatService:
                     has_plan=has_existing_plan,
                 ),
                 budget_options=budget_options,
+                matched_product_ids=resolved_matched_ids,
+                image_match_mode=resolved_match_mode,
                 source="gemini",
             )
 
@@ -877,6 +1176,7 @@ class CoordinatorChatService:
         reset_match = bool(
             re.search(r"(?:غير المناسبة|مناسبة جديدة|تغيير المناسبة|بدء جديد)", request.message)
         )
+        resolved_matched_ids, resolved_match_mode = _resolve_image_matches(None)
         extracted = ChatExtractedContext(
             occasion=fallback_entities.occasion,
             budget=fallback_entities.budget,
@@ -885,13 +1185,24 @@ class CoordinatorChatService:
             governorate_name=fallback_entities.governorate,
             district_name=fallback_entities.district,
             wants_reset_occasion=reset_match,
-            visually_matched_product_ids=list(request.visually_matched_product_ids),
+            visually_matched_product_ids=resolved_matched_ids,
             guest_count=explicit_guest_count,
         )
         refined_extracted, removed_slots, has_refinement = (
             self._apply_deterministic_refinements(request, extracted, [])
         )
         merged = self._merge_contexts(request.context, refined_extracted)
+
+        if snapshot_direct_answer and not has_refinement and merged.budget is None:
+            return CoordinatorChatResponse(
+                action="chat",
+                reply=snapshot_direct_answer,
+                extracted_context=merged,
+                plan=None,
+                suggested_replies=list(_PLATFORM_INQUIRY_SUGGESTIONS),
+                budget_options=[],
+                source="fallback",
+            )
 
         if deterministic_platform_inquiry and not has_refinement and merged.budget is None:
             return CoordinatorChatResponse(
@@ -904,6 +1215,30 @@ class CoordinatorChatService:
                 plan=None,
                 suggested_replies=list(_PLATFORM_INQUIRY_SUGGESTIONS),
                 budget_options=[],
+                source="fallback",
+            )
+
+        # صورة مرفقة في وضع الـ fallback بدون ميزانية محددة
+        if request.image_base64 and not (
+            merged.budget is not None
+            and merged.budget > 0
+            and merged.currency in ("SAR", "YER")
+        ):
+            if request.voice_mode:
+                img_reply = _IMAGE_VOICE_OPTIONS_REPLY
+            elif resolved_matched_ids:
+                img_reply = _IMAGE_SIMILAR_OPTIONS_REPLY
+            else:
+                img_reply = _IMAGE_NO_EXACT_OPTIONS_REPLY
+            return CoordinatorChatResponse(
+                action="chat",
+                reply=img_reply,
+                extracted_context=merged,
+                plan=None,
+                suggested_replies=list(_IMAGE_OPTIONS_SUGGESTIONS),
+                budget_options=[],
+                matched_product_ids=resolved_matched_ids,
+                image_match_mode=resolved_match_mode,
                 source="fallback",
             )
 
@@ -940,6 +1275,10 @@ class CoordinatorChatService:
             or fallback_entities.product_type
             or request.image_base64
             or merged.guest_count is not None
+            or (
+                bool(merged.visually_matched_product_ids)
+                and "مناسب" in normalize_arabic(request.message)
+            )
         )
         budget_options = []
         if (

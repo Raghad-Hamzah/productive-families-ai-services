@@ -302,7 +302,10 @@ def speak_reply():
         audio_bytes,
         status=200,
         mimetype=mimetype,
-        headers={"Content-Disposition": 'inline; filename="speech.mp3"'},
+        headers={
+            "Content-Disposition": 'inline; filename="speech.mp3"',
+            "X-TTS-Engine": "edge-tts",
+        },
     )
 
 

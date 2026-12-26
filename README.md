@@ -151,7 +151,7 @@ POST /api/v1/coordinator/respond
 Image Search: 34 passed, 1 skipped
 Image Search Integration: 6 passed
 Analytics: 30 passed
-Coordinator: 87 passed, 1 warning
+Coordinator: 91 passed, 1 warning
 ```
 
 تحذير Coordinator متعلق بتبعية `google.generativeai` القديمة ولا يمنع نجاح الاختبارات.

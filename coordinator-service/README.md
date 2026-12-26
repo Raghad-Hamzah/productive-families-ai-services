@@ -33,8 +33,11 @@ POST /api/v1/coordinator/respond
 
 ## النطق الصوتي العربي (`POST /api/v1/coordinator/speak`)
 
-- يستقبل JSON `{ "text": "..." }` (مع خيار `voice`)، وينظّف الرموز والإيموجي وعلامات Markdown ويوسّع `SAR` و`YER` تلقائيًا.
-- يولّد ملفًا صوتيًا عربيًا عصبيًا واضح المخارج (`audio/mpeg`) باستخدام `edge-tts` (`ar-SA-ZariyahNeural` مع تراجع تلقائي إلى `ar-SA-HamedNeural` / `ar-YE-MaryamNeural`)، ويعيد `400 invalid_request` للنص الفارغ أو `503 service_unavailable` عند تعذر خدمة النطق.
+- يستقبل JSON `{ "text": "..." }` (مع خيار `voice`)، وينظّف الرموز والإيموجي وعلامات Markdown ويفصل الأرقام ويشكّل الكلمات الملتبسة (`نِتاج`، `مَتْجَر`، `مُوَثَّق`...) ويوسّع `SAR` و`YER` تلقائيًا.
+- يولّد ملفًا صوتيًا عربيًا عصبيًا واضح المخارج (`audio/mpeg` مع `rate="+5%"` وترويسة `X-TTS-Engine: edge-tts`) باستخدام `edge-tts` (`ar-SA-ZariyahNeural` مع تراجع تلقائي إلى `ar-SA-HamedNeural` / `ar-EG-SalmaNeural` / `ar-YE-MaryamNeural`)، مع ذاكرة تخزين مؤقت LRU لآخر `100` نص.
+- يعيد `400 invalid_request` للنص الفارغ أو `503 service_unavailable` عند تعذر خدمة النطق.
+
+> بعد دمج التعديلات على `main`، يُرجى إعادة بناء حاوية `coordinator` (`docker compose up -d --build coordinator`) لضمان توفر حزمة `edge-tts`.
 
 ## تفريغ الصوت (`POST /api/v1/coordinator/transcribe`)
 
@@ -192,7 +195,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`87 passed`) عقود النطق الصوتي العربي (`/speak`)، تفريغ الصوت (`/transcribe`)، المحادثة التفاعلية واستفسارات منصة نتاج، ودعم صورة الإلهام ومطابقة ملخص الكتالوج وتعزيز `visually_matched_product_ids` ومراعاة `guest_count` وتقدير `budget_options` من أسعار الكتالوج، وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`)، والبدائل الأقرب عند غياب التطابق التام، والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
+تغطي الاختبارات (`91 passed`) عقود النطق الصوتي العربي (`/speak` وترويسة `X-TTS-Engine` وذاكرة التخزين المؤقت LRU)، تفريغ الصوت (`/transcribe`)، المطابقة الفورية للصور (`matched_product_ids`, `image_match_mode`)، وبيانات المنصة الحية (`platform_snapshot`)، ووضع المكالمة (`voice_mode`)، المحادثة التفاعلية واستفسارات منصة نتاج، وتعزيز `visually_matched_product_ids` ومراعاة `guest_count` وتقدير `budget_options` من أسعار الكتالوج، وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`)، والبدائل الأقرب عند غياب التطابق التام، والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
 
 ## الأعمال المؤجلة (`v0.5`)
 
