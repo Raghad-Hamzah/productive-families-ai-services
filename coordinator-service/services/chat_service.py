@@ -56,11 +56,16 @@ _GREETING_TOKENS: tuple[str, ...] = (
     "مرحبا",
     "اهلا",
     "هلا",
+    "حياك",
+    "حياك الله",
+    "يسعد مساك",
+    "الله يسعدك",
     "صباح الخير",
     "مساء الخير",
     "كيف الحال",
     "كيفك",
     "اخبارك",
+    "كيف الامور",
     "من انت",
     "ايش تقدر",
     "وش تقدر",
@@ -482,7 +487,7 @@ class CoordinatorChatService:
             reverse=True,
         )
         include_desc = bool(request.image_base64)
-        limit = 35 if include_desc else 25
+        limit = 30 if include_desc else 15
         summary = []
         for item in ordered[:limit]:
             entry = {
@@ -756,14 +761,14 @@ class CoordinatorChatService:
         removed = list(removed_slot_keys)
         has_refinement_intent = False
 
-        if any(p in norm_msg for p in ("متجر واحد", "نفس المتجر", "اسره واحده", "مكان واحد")):
+        if any(p in norm_msg for p in ("متجر واحد", "نفس المتجر", "نفس المحل", "اسره واحده", "مكان واحد")):
             updated.single_store_preferred = True
             has_refinement_intent = True
 
-        if any(p in norm_msg for p in ("ارخص", "قلل التكلفه", "تقليل التكلفه", "اقل سعر", "تخفيض السعر")):
+        if any(p in norm_msg for p in ("ارخص", "رخصها", "رخص", "نزل السعر", "قلل التكلفه", "تقليل التكلفه", "اقل سعر", "تخفيض السعر", "غالي")):
             updated.price_mode = "cheaper"
             has_refinement_intent = True
-        elif any(p in norm_msg for p in ("افخم", "فخامه", "جوده اعلى", "مميزه اكثر")):
+        elif any(p in norm_msg for p in ("افخم", "فخمها", "فخامه", "جوده اعلى", "احسن جوده", "مميزه اكثر")):
             updated.price_mode = "premium"
             has_refinement_intent = True
 

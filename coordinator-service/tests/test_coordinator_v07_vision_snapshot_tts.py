@@ -223,10 +223,10 @@ def test_platform_snapshot_queries_store_campaigns_and_stats_without_planning(
     assert "حملة رمضان المبارك" in camp_q.get_json()["reply"]
 
 
-def test_chat_forwards_snapshot_voice_mode_and_caps_text_candidates_at_25(
+def test_chat_forwards_snapshot_voice_mode_and_caps_text_candidates_at_15(
     client, monkeypatch
 ):
-    assert MAX_CANDIDATE_PRODUCTS_IN_PROMPT == 25
+    assert MAX_CANDIDATE_PRODUCTS_IN_PROMPT == 15
     captured = {}
 
     def _fake_chat(**kwargs):
@@ -260,7 +260,7 @@ def test_chat_forwards_snapshot_voice_mode_and_caps_text_candidates_at_25(
     assert resp.status_code == 200
     assert captured["voice_mode"] is True
     assert captured["platform_snapshot"]["approved_stores_count"] == 10
-    assert len(captured["candidates_summary"]) == 25
+    assert len(captured["candidates_summary"]) == 15
     assert "desc" not in captured["candidates_summary"][0]
 
 
@@ -276,9 +276,9 @@ def test_tts_cleaning_diacritics_lru_cache_and_engine_header(client, monkeypatch
 
     calls = {"count": 0}
 
-    async def _fake_synth(text, voice, *, rate="+5%"):
+    async def _fake_synth(text, voice, *, rate="+8%"):
         calls["count"] += 1
-        assert rate == "+5%"
+        assert rate == "+8%"
         return b"ID3-cached-mp3-" + text.encode("utf-8")
 
     monkeypatch.setattr("services.tts_service._synthesize_edge_tts", _fake_synth)
@@ -296,3 +296,22 @@ def test_tts_cleaning_diacritics_lru_cache_and_engine_header(client, monkeypatch
     assert resp.status_code == 200
     assert resp.mimetype == "audio/mpeg"
     assert resp.headers.get("X-TTS-Engine") == "edge-tts"
+
+
+def test_yemeni_dialect_understanding_in_fallback_and_planner(client, monkeypatch):
+    monkeypatch.setattr("services.chat_service.run_conversational_chat_with_gemini", lambda **_k: None)
+    monkeypatch.setattr("services.planner_service.extract_plan_intent_with_gemini", lambda **_k: None)
+
+    resp = client.post(
+        "/api/v1/coordinator/chat",
+        json={
+            "message": "اشتي عرس في إب الظهار بميزانية 20000 ريال يمني",
+            "candidates": _candidates(),
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["action"] == "plan"
+    assert data["extracted_context"]["governorate_name"] == "إب"
+    assert data["extracted_context"]["district_name"] == "الظهار"
+    assert len(data["plan"]["selected_items"]) >= 1
