@@ -15,7 +15,7 @@ import edge_tts
 logger = logging.getLogger(__name__)
 
 DEFAULT_TTS_VOICE = "ar-SA-ZariyahNeural"
-DEFAULT_TTS_RATE = "+5%"
+DEFAULT_TTS_RATE = "+8%"
 MAX_TTS_CACHE_SIZE = 100
 FALLBACK_TTS_VOICES = (
     "ar-SA-ZariyahNeural",
@@ -59,6 +59,13 @@ _COMMON_WORD_DIACRITICS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![\w\u064B-\u065F])عروض(?![\w\u064B-\u065F])"), "عُروض"),
     (re.compile(r"(?<![\w\u064B-\u065F])عطور(?![\w\u064B-\u065F])"), "عُطور"),
     (re.compile(r"(?<![\w\u064B-\u065F])باقة(?![\w\u064B-\u065F])"), "باقَة"),
+    (re.compile(r"(?<![\w\u064B-\u065F])أبشري(?![\w\u064B-\u065F])"), "أَبْشِري"),
+    (re.compile(r"(?<![\w\u064B-\u065F])حياك(?![\w\u064B-\u065F])"), "حَيّاك"),
+    (re.compile(r"(?<![\w\u064B-\u065F])صنعاء(?![\w\u064B-\u065F])"), "صَنْعاء"),
+    (re.compile(r"(?<![\w\u064B-\u065F])زفاف(?![\w\u064B-\u065F])"), "زِفاف"),
+    (re.compile(r"(?<![\w\u064B-\u065F])خطوبة(?![\w\u064B-\u065F])"), "خُطوبَة"),
+    (re.compile(r"(?<![\w\u064B-\u065F])عسل(?![\w\u064B-\u065F])"), "عَسَل"),
+    (re.compile(r"(?<![\w\u064B-\u065F])قهوة(?![\w\u064B-\u065F])"), "قَهْوَة"),
 )
 
 _tts_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()

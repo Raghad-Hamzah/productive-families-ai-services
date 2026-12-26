@@ -195,7 +195,7 @@ AI_INTERNAL_TOKEN
 docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python coordinator -m pytest -q
 ```
 
-تغطي الاختبارات (`91 passed`) عقود النطق الصوتي العربي (`/speak` وترويسة `X-TTS-Engine` وذاكرة التخزين المؤقت LRU)، تفريغ الصوت (`/transcribe`)، المطابقة الفورية للصور (`matched_product_ids`, `image_match_mode`)، وبيانات المنصة الحية (`platform_snapshot`)، ووضع المكالمة (`voice_mode`)، المحادثة التفاعلية واستفسارات منصة نتاج، وتعزيز `visually_matched_product_ids` ومراعاة `guest_count` وتقدير `budget_options` من أسعار الكتالوج، وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`)، والبدائل الأقرب عند غياب التطابق التام، والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
+تغطي الاختبارات (`92 passed`) عقود النطق الصوتي العربي (`/speak` وترويسة `X-TTS-Engine` وذاكرة التخزين المؤقت LRU)، تفريغ الصوت (`/transcribe`)، المطابقة الفورية للصور (`matched_product_ids`, `image_match_mode`)، وبيانات المنصة الحية (`platform_snapshot`)، ووضع المكالمة (`voice_mode`)، ودعم اللهجة اليمنية، المحادثة التفاعلية واستفسارات منصة نتاج، وتعزيز `visually_matched_product_ids` ومراعاة `guest_count` وتقدير `budget_options` من أسعار الكتالوج، وتعديل الباقات (`refine_plan`, `locked_product_ids`, `single_store_preferred`, `price_mode`, `suggested_replies`)، والبدائل الأقرب عند غياب التطابق التام، والتخطيط الهجين عبر Gemini والـ fallback والتشابه المرن وعزل الخانات المخصصة والتكتل الجغرافي والاستبدال الذكي (`/health`, `/plan`, `/swap`) إلى جانب عقود `v0.4`.
 
 ## الأعمال المؤجلة (`v0.5`)
 
