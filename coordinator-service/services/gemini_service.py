@@ -298,13 +298,13 @@ def _get_chat_structured_llm(
 ):
     """إنشاء أو استرجاع عميل Gemini المخصص للمحادثة الطبيعية السريعة وفهم الصور."""
     if has_image:
-        max_tokens = 550
+        max_tokens = 650
         timeout_cap = CHAT_IMAGE_LLM_TIMEOUT_SECONDS
     elif voice_mode:
-        max_tokens = 240
-        timeout_cap = 10.0
+        max_tokens = 550
+        timeout_cap = 15.0
     else:
-        max_tokens = 360
+        max_tokens = 550
         timeout_cap = CHAT_LLM_TIMEOUT_SECONDS
     return _get_structured_llm_client(
         api_key,
