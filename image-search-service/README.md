@@ -60,8 +60,9 @@ GET /api/v1/image-search/health
 |---|---:|---:|
 | `top_k` | عدد صحيح من `1` إلى `20` | `5` |
 | `score_threshold` | عدد من `0.0` إلى `1.0` | `0.52` (عبر `DEFAULT_SCORE_THRESHOLD`) |
+| `deduplicate_products` | قيمة منطقية (`true`/`false` أو `unique_products`) | `false` |
 
-`score_threshold` اختياري. عند غيابه تُستخدم العتبة الافتراضية `DEFAULT_SCORE_THRESHOLD` (`0.52`) لتصفية النتائج الضعيفة، ويمكن لأي طلب تمرير قيمة صريحة (بما فيها `0.0`) أو تعطيل الافتراضي بتفريغ `DEFAULT_SCORE_THRESHOLD`.
+`score_threshold` اختياري. عند غيابه تُستخدم العتبة الافتراضية `DEFAULT_SCORE_THRESHOLD` (`0.52`) لتصفية النتائج الضعيفة، ويمكن لأي طلب تمرير قيمة صريحة (بما فيها `0.0`) أو تعطيل الافتراضي بتفريغ `DEFAULT_SCORE_THRESHOLD`. وعند تفعيل `deduplicate_products=true` توسّع الخدمة الاستعلام في Qdrant وتجمع النتائج حسب `product_id` محتفظةً بأعلى درجة تشابه لكل منتج لدعم خريطة المتاجر وصفحة البحث.
 
 يعيد البحث نتيجة بالشكل التالي:
 
@@ -100,7 +101,7 @@ docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python 
 النتيجة الحالية:
 
 ```text
-34 passed, 1 skipped
+38 passed, 1 skipped
 ```
 
 يُتخطى ملف اختبار التكامل عند عدم تفعيل `RUN_INTEGRATION_TESTS=1`.

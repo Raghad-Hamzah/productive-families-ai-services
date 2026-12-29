@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 def _validate_image(image_bytes: bytes) -> None:
-    """التحقق من أن البيانات صورة صالحة ولم تتجاوز الحجم المسموح."""
+    """التحقق من أن البيانات صورة صالحة غير تالفة ولم تتجاوز الحجم المسموح."""
 
     if not image_bytes:
         raise ValueError("image file is empty")
@@ -36,8 +36,34 @@ def _validate_image(image_bytes: bytes) -> None:
     try:
         with Image.open(BytesIO(image_bytes)) as image:
             image.verify()
-    except (UnidentifiedImageError, OSError, SyntaxError) as exc:
+        with Image.open(BytesIO(image_bytes)) as decoded:
+            decoded.load()
+            width, height = decoded.size
+            if width <= 0 or height <= 0:
+                raise ValueError("invalid image dimensions")
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        OSError,
+        SyntaxError,
+        ValueError,
+    ) as exc:
         raise ValueError("invalid image file") from exc
+
+
+def _deduplicate_results_by_product(raw_results: list[dict], limit: int) -> list[dict]:
+    """تجميع نتائج البحث حسب product_id مع الاحتفاظ بأعلى درجة تشابه لكل منتج."""
+    best_by_product: dict[int, dict] = {}
+    for item in raw_results:
+        pid = item.get("product_id")
+        score = item.get("score")
+        if pid is None or score is None:
+            continue
+        existing = best_by_product.get(pid)
+        if existing is None or score > existing["score"]:
+            best_by_product[pid] = item
+    deduped = sorted(best_by_product.values(), key=lambda x: x["score"], reverse=True)
+    return deduped[:limit]
 
 
 @image_search_bp.get("/api/v1/image-search/health")
@@ -247,12 +273,20 @@ def search_images():
         ), 400
 
     try:
-        options = SearchOptions.model_validate(
-            {
-               "top_k": request.form.get("top_k", 5),
-               "score_threshold": request.form.get("score_threshold"),
-            }
-        )
+        dedup_raw = request.form.get("deduplicate_products")
+        if dedup_raw is None:
+            dedup_raw = request.form.get("unique_products")
+        if dedup_raw is None:
+            dedup_raw = request.args.get("deduplicate_products") or request.args.get("unique_products")
+
+        options_payload = {
+            "top_k": request.form.get("top_k", 5),
+            "score_threshold": request.form.get("score_threshold"),
+        }
+        if dedup_raw is not None:
+            options_payload["deduplicate_products"] = dedup_raw
+
+        options = SearchOptions.model_validate(options_payload)
 
     except ValidationError as exc:
         return jsonify(
@@ -260,7 +294,8 @@ def search_images():
                 "code": "invalid_search_options",
                 "message": (
                     "top_k must be an integer between 1 and 20; "
-                    "score_threshold must be between 0.0 and 1.0"
+                    "score_threshold must be between 0.0 and 1.0; "
+                    "deduplicate_products must be a boolean"
                 ),
 
                 "details": exc.errors(),
@@ -285,10 +320,15 @@ def search_images():
 
         qdrant = get_qdrant_service()
         qdrant.ensure_collection()
+        query_limit = (
+            min(max(options.top_k * 4, options.top_k), 100)
+            if options.deduplicate_products
+            else options.top_k
+        )
         query_kwargs = {
              "collection_name": qdrant.collection_name,
              "query": vector,
-             "limit": options.top_k,
+             "limit": query_limit,
              "with_payload": True,
         }
         effective_threshold = (
@@ -301,15 +341,25 @@ def search_images():
 
         response = qdrant.client.query_points(**query_kwargs)
 
+        raw_results = []
+        for point in response.points:
+            point_payload = point.payload or {}
+            product_id = point_payload.get("product_id")
+            if product_id is None:
+                continue
+            raw_results.append(
+                {
+                    "product_image_id": point_payload.get("product_image_id"),
+                    "product_id": product_id,
+                    "score": point.score,
+                }
+            )
 
-        results = [
-            {
-                "product_image_id": point.payload.get("product_image_id"),
-                "product_id": point.payload.get("product_id"),
-                "score": point.score,
-            }
-            for point in response.points
-        ]
+        results = (
+            _deduplicate_results_by_product(raw_results, options.top_k)
+            if options.deduplicate_products
+            else raw_results
+        )
 
         return jsonify({"results": results}), 200
     except Exception as exc:

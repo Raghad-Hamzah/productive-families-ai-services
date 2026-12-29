@@ -485,3 +485,117 @@ def test_health_returns_503_when_embedding_dimension_is_invalid(
     data = response.get_json()
     assert data["healthy"] is False
     assert data["embedding_dimension"] == 512
+
+
+def test_search_deduplicate_products_keeps_highest_score_and_widens_qdrant_limit(
+    client,
+    mocked_services,
+):
+    """deduplicate_products=true must over-fetch and keep only highest score per product_id."""
+
+    _, qdrant = mocked_services
+    qdrant.client.query_points.return_value = SimpleNamespace(
+        points=[
+            SimpleNamespace(payload={"product_image_id": 11, "product_id": 100}, score=0.95),
+            SimpleNamespace(payload={"product_image_id": 12, "product_id": 100}, score=0.91),
+            SimpleNamespace(payload={"product_image_id": 13, "product_id": 100}, score=0.88),
+            SimpleNamespace(payload={"product_image_id": 21, "product_id": 200}, score=0.84),
+            SimpleNamespace(payload={"product_image_id": 22, "product_id": 200}, score=0.80),
+            SimpleNamespace(payload={"product_image_id": 31, "product_id": 300}, score=0.77),
+        ]
+    )
+
+    image_bytes = make_test_image()
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "map-query.png"),
+            "top_k": "2",
+            "deduplicate_products": "true",
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    assert qdrant.client.query_points.call_args.kwargs["limit"] == 8
+    results = response.get_json()["results"]
+    assert results == [
+        {"product_image_id": 11, "product_id": 100, "score": 0.95},
+        {"product_image_id": 21, "product_id": 200, "score": 0.84},
+    ]
+
+    # Alias unique_products=1 also works identically
+    response_alias = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "map-query.png"),
+            "top_k": "3",
+            "unique_products": "1",
+        },
+        content_type="multipart/form-data",
+    )
+    assert response_alias.status_code == 200
+    assert [r["product_id"] for r in response_alias.get_json()["results"]] == [100, 200, 300]
+
+
+def test_search_rejects_invalid_deduplicate_flag(client, mocked_services):
+    image_bytes = make_test_image()
+    response = client.post(
+        "/api/v1/image-search/search",
+        data={
+            "image": (BytesIO(image_bytes), "query.png"),
+            "deduplicate_products": "not-a-bool",
+        },
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_search_options"
+
+
+def test_search_handles_rgba_palette_tiny_and_truncated_images(client, mocked_services):
+    """Ensure RGBA/P/1x1 images pass validation cleanly while truncated JPEG returns 400."""
+
+    for mode, size in [("RGBA", (10, 10)), ("P", (12, 12)), ("RGB", (1, 1))]:
+        img = Image.new(mode, size)
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        res = client.post(
+            "/api/v1/image-search/search",
+            data={"image": (BytesIO(buf.getvalue()), f"{mode}.png"), "top_k": "3"},
+            content_type="multipart/form-data",
+        )
+        assert res.status_code == 200
+
+    # Truncated JPEG bytes must be rejected at validation time with 400 invalid_image
+    jpeg_buf = BytesIO()
+    Image.new("RGB", (64, 64), color="blue").save(jpeg_buf, format="JPEG")
+    truncated = jpeg_buf.getvalue()[: len(jpeg_buf.getvalue()) // 2]
+    bad_res = client.post(
+        "/api/v1/image-search/search",
+        data={"image": (BytesIO(truncated), "broken.jpg"), "top_k": "3"},
+        content_type="multipart/form-data",
+    )
+    assert bad_res.status_code == 400
+    assert bad_res.get_json()["code"] == "invalid_image"
+
+
+def test_embedding_normalize_image_converts_transparent_and_upscales_tiny():
+    from services.embedding_service import EmbeddingService, MIN_EMBEDDING_SIDE
+
+    # Transparent red pixel on transparent RGBA canvas -> RGB composite onto white
+    rgba = Image.new("RGBA", (2, 2), (255, 0, 0, 0))
+    buf = BytesIO()
+    rgba.save(buf, format="PNG")
+    normalized = EmbeddingService._normalize_image(buf.getvalue())
+    assert normalized.mode == "RGB"
+    assert normalized.size == (MIN_EMBEDDING_SIDE, MIN_EMBEDDING_SIDE)
+    assert normalized.getpixel((0, 0)) == (255, 255, 255)
+
+    # Palette mode P with transparency
+    pal = Image.new("P", (8, 8))
+    pal.info["transparency"] = 0
+    pal_buf = BytesIO()
+    pal.save(pal_buf, format="PNG", transparency=0)
+    normalized_pal = EmbeddingService._normalize_image(pal_buf.getvalue())
+    assert normalized_pal.mode == "RGB"
+    assert normalized_pal.size == (MIN_EMBEDDING_SIDE, MIN_EMBEDDING_SIDE)

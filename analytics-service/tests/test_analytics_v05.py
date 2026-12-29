@@ -360,3 +360,87 @@ def test_analytics_fails_over_across_models_and_sets_zero_thinking_budget(
     assert "gemini-3.1-flash-lite-preview" in seen_urls[1]
     assert seen_thinking[0] is None
     assert seen_thinking[1] == {"thinkingBudget": 0}
+
+
+def test_optional_revenue_omitted_campaign_naming_and_zero_edge_cases(
+    client, monkeypatch
+):
+    captured_payloads = []
+
+    def _capture_gemini(**kwargs):
+        captured_payloads.append(kwargs.get("metrics_payload"))
+        return None
+
+    monkeypatch.setattr(
+        "services.analytics_service.refine_analytics_with_gemini",
+        _capture_gemini,
+    )
+
+    # 1. New store with zero orders and omitted revenue fields
+    res = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={
+            "store_id": 888,
+            "metrics": {
+                "active_products": 0,
+                "total_orders": 0,
+                "completed_orders": 0,
+                "rejected_orders": 0,
+                "active_offers": 0,
+                "participating_campaigns": 0,
+                "followers_count": 0,
+                "total_likes": 0,
+            },
+        },
+    )
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["source"] == "fallback"
+    assert "total_order_value_sar" not in captured_payloads[0]
+    assert "total_order_value_yer" not in captured_payloads[0]
+    all_text = data["summary"] + " " + " ".join(
+        f"{r['title']} {r['recommendation']} {r['reason']}"
+        for r in data["recommendations"]
+    )
+    assert "الحملات الموسمية" not in all_text
+    assert "حملات المناسبات الخاصة والمواسم" in all_text
+    assert "مبيعات" not in all_text
+    assert "إيرادات" not in all_text
+
+    # 2. Nullable revenue fields accepted explicitly & empty platform metrics handled safely
+    res_null = client.post(
+        "/api/v1/analytics/merchant-insights",
+        json={
+            "store_id": 889,
+            "metrics": {
+                "active_products": 2,
+                "total_orders": 0,
+                "total_order_value_sar": None,
+                "total_order_value_yer": None,
+                "participating_campaigns": 1,
+                "active_offers": 1,
+            },
+        },
+    )
+    assert res_null.status_code == 200
+
+    res_plat = client.post(
+        "/api/v1/analytics/platform-insights",
+        json={
+            "total_stores": 0,
+            "approved_stores": 0,
+            "pending_stores": 0,
+            "total_products": 0,
+            "active_offers": 0,
+            "top_governorates": [],
+            "top_categories": [],
+        },
+    )
+    assert res_plat.status_code == 200
+    plat_data = res_plat.get_json()
+    plat_text = " ".join(
+        f"{r['title']} {r['recommendation']} {r['reason']}"
+        for r in plat_data["recommendations"]
+    )
+    assert "الحملات الموسمية" not in plat_text
+    assert "حملات المناسبات الخاصة والمواسم" in plat_text

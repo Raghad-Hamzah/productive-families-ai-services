@@ -22,6 +22,7 @@ CLIP_WEIGHTS_URL = (
 )
 CLIP_WEIGHT = 0.55
 CONVNEXT_WEIGHT = 0.45
+MIN_EMBEDDING_SIDE = 32
 
 
 def _ensure_clip_checkpoint() -> Path:
@@ -57,10 +58,39 @@ class EmbeddingService:
         self.cn_transform = cn_weights.transforms()
         self.dimension = 1280
 
+    @staticmethod
+    def _normalize_image(image_bytes: bytes) -> Image.Image:
+        """تطبيع صيغ الصور (RGBA/P/LA/CMYK/L) ومعالجة الصور الصغيرة جداً قبل الاستخراج."""
+        with Image.open(BytesIO(image_bytes)) as raw_image:
+            transposed = ImageOps.exif_transpose(raw_image)
+            if transposed.mode in ("RGBA", "LA", "PA") or (
+                transposed.mode == "P" and "transparency" in transposed.info
+            ):
+                rgba = transposed.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                image = background
+            elif transposed.mode != "RGB":
+                image = transposed.convert("RGB")
+            else:
+                image = transposed.copy()
+
+        width, height = image.size
+        if width < MIN_EMBEDDING_SIDE or height < MIN_EMBEDDING_SIDE:
+            scale = max(
+                MIN_EMBEDDING_SIDE / max(width, 1),
+                MIN_EMBEDDING_SIDE / max(height, 1),
+            )
+            new_size = (
+                max(int(round(width * scale)), MIN_EMBEDDING_SIDE),
+                max(int(round(height * scale)), MIN_EMBEDDING_SIDE),
+            )
+            image = image.resize(new_size, Image.Resampling.BICUBIC)
+        return image
+
     def embed(self, image_bytes: bytes) -> list[float]:
         """تحويل الصورة إلى متجه هجين معياري (RGB + نسخ محايدة للألوان)."""
-        with Image.open(BytesIO(image_bytes)) as raw_image:
-            image = ImageOps.exif_transpose(raw_image).convert("RGB")
+        image = self._normalize_image(image_bytes)
 
         gray = ImageOps.autocontrast(ImageOps.grayscale(image)).convert("RGB")
         views = [
@@ -75,12 +105,13 @@ class EmbeddingService:
             clip_features = F.normalize(
                 self.clip_model.encode_image(clip_batch),
                 dim=1,
+                eps=1e-12,
             ).mean(dim=0)
-            clip_vector = F.normalize(clip_features, dim=0)
+            clip_vector = F.normalize(clip_features, dim=0, eps=1e-12)
 
             cn_batch = torch.stack([self.cn_transform(v) for v in views])
-            cn_features = F.normalize(self.cn_model(cn_batch), dim=1).mean(dim=0)
-            cn_vector = F.normalize(cn_features, dim=0)
+            cn_features = F.normalize(self.cn_model(cn_batch), dim=1, eps=1e-12).mean(dim=0)
+            cn_vector = F.normalize(cn_features, dim=0, eps=1e-12)
 
         hybrid = torch.cat(
             [
@@ -89,7 +120,7 @@ class EmbeddingService:
             ],
             dim=0,
         )
-        return F.normalize(hybrid, dim=0).cpu().tolist()
+        return F.normalize(hybrid, dim=0, eps=1e-12).cpu().tolist()
 
 
 _embedding_service: EmbeddingService | None = None

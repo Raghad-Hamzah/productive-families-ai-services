@@ -12,9 +12,9 @@ from schemas.analytics import (
 from services.gemini_summary import refine_analytics_with_gemini
 
 
-def _short_label(value: str, *, max_words: int = 3) -> str:
+def _short_label(value: str, *, max_words: int = 3, fallback: str = "المنتج") -> str:
     words = str(value or "").strip().split()
-    return " ".join(words[:max_words])
+    return " ".join(words[:max_words]) or fallback
 
 
 class AnalyticsService:
@@ -127,9 +127,9 @@ class AnalyticsService:
         if metrics.participating_campaigns == 0:
             recommendations.append(
                 Recommendation(
-                    title="المشاركة في الحملات الموسمية",
-                    recommendation="انضم إلى حملة موسمية نشطة لزيادة ظهور متجرك.",
-                    reason="لا توجد مشاركة في حملات حاليًا.",
+                    title="المشاركة في حملات المناسبات الخاصة والمواسم",
+                    recommendation="انضم إلى حملات المناسبات الخاصة والمواسم لزيادة ظهور متجرك.",
+                    reason="لا توجد مشاركة في حملات المناسبات الخاصة والمواسم.",
                     priority="medium",
                     based_on_metrics=["participating_campaigns"],
                     icon_key="campaign",
@@ -193,7 +193,7 @@ class AnalyticsService:
             recommendations.append(
                 Recommendation(
                     title="تنشيط تفاعل متابعي المتجر",
-                    recommendation="أطلق عرضًا جديدًا لتنبيه المتابعين وإعادة زيارتهم.",
+                    recommendation="أطلق عرضًا أو شارك في حملات المناسبات الخاصة والمواسم.",
                     reason=f"{metrics.followers_count} متابعًا دون عروض أو حملات.",
                     priority="medium",
                     based_on_metrics=["followers_count", "active_offers", "participating_campaigns"],
@@ -225,9 +225,20 @@ class AnalyticsService:
             f"{metrics.followers_count} متابع، و{metrics.total_likes} إعجاب."
         )
 
+        gemini_metrics = metrics.model_dump(
+            mode="json",
+            exclude={
+                "total_order_value_sar",
+                "total_order_value_yer",
+                "category_avg_price_sar",
+                "category_avg_price_yer",
+                "store_avg_price_sar",
+                "store_avg_price_yer",
+            },
+        )
         llm_result = refine_analytics_with_gemini(
             scope="merchant",
-            metrics_payload=metrics.model_dump(mode="json"),
+            metrics_payload=gemini_metrics,
             fallback_summary=fallback_summary,
             fallback_recommendations=recommendations,
             grounded_extra=" ".join(grounded_numbers),
@@ -280,7 +291,7 @@ class AnalyticsService:
             recommendations.append(
                 Recommendation(
                     title="ضعف تغطية العروض بالمنصة",
-                    recommendation="حفّز المتاجر المعتمدة على نشر عروض ومشاركات موسمية.",
+                    recommendation="حفّز المتاجر المعتمدة على العروض وحملات المناسبات الخاصة والمواسم.",
                     reason=f"{request.active_offers} عروض مقابل {request.approved_stores} متجرًا.",
                     priority="medium",
                     based_on_metrics=["active_offers", "approved_stores"],
@@ -366,7 +377,7 @@ class AnalyticsService:
             recommendations.append(
                 Recommendation(
                     title="مؤشرات المنصة مستقرة حاليًا",
-                    recommendation="واصل مراقبة المتاجر والطلبات والحملات الموسمية دوريًا.",
+                    recommendation="واصل متابعة المتاجر والطلبات وحملات المناسبات الخاصة والمواسم.",
                     reason=f"{request.approved_stores} متجرًا و{request.total_products} منتجًا نشطًا.",
                     priority="low",
                     based_on_metrics=[

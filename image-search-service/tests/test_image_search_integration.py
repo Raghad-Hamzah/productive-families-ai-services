@@ -185,6 +185,24 @@ def test_real_qdrant_search_with_threshold_and_multiple_product_images(
             image_ids
         )
         assert all(result["score"] >= 0.5 for result in matching_results)
+
+        dedup_response = client.post(
+            "/api/v1/image-search/search",
+            data={
+                "image": (BytesIO(valid_image_bytes), "query.jpg"),
+                "top_k": "20",
+                "score_threshold": "0.5",
+                "deduplicate_products": "true",
+            },
+            content_type="multipart/form-data",
+        )
+        assert dedup_response.status_code == 200
+        dedup_results = dedup_response.get_json()["results"]
+        dedup_product_matches = [
+            result for result in dedup_results if result["product_id"] == product_id
+        ]
+        assert len(dedup_product_matches) == 1
+        assert dedup_product_matches[0]["product_image_id"] in set(image_ids)
     finally:
         for image_id in image_ids:
             client.delete(f"/api/v1/image-search/images/{image_id}")
