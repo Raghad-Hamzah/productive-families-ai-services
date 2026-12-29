@@ -64,8 +64,6 @@ POST /api/v1/analytics/merchant-insights
     "total_orders": 40,
     "completed_orders": 32,
     "rejected_orders": 0,
-    "total_order_value_sar": "0.00",
-    "total_order_value_yer": "0.00",
     "top_products": [],
     "active_offers": 2,
     "low_demand_products": [],
@@ -74,37 +72,34 @@ POST /api/v1/analytics/merchant-insights
 }
 ```
 
-تتحقق الخدمة من أن `store_id` والمؤشرات صالحة (وترفض القيم السالبة أو المتعارضة مثل `completed_orders + rejected_orders > total_orders`)، وتعيد `400 invalid_metrics` عند وجود بيانات غير صالحة.
+تتحقق الخدمة من أن `store_id` والمؤشرات صالحة (وترفض القيم السالبة أو المتعارضة مثل `completed_orders + rejected_orders > total_orders`)، وتعيد `400 invalid_metrics` عند وجود بيانات غير صالحة، مع اعتبار حقلي المبيعات `total_order_value_sar` و`total_order_value_yer` اختياريين ومهملين في صياغة التوصيات.
 
-## قواعد التوصيات الحالية
+## قواعد التوصيات الحالية (بطاقات إشعارات موجزة)
 
-تستخدم الخدمة قواعد حتمية للحالات التالية:
+تُصاغ كل توصية كبطاقة إشعار قصيرة ومنظمة (`title`, `recommendation`, `reason`, `priority`, `based_on_metrics`, `icon_key`, `action_label`) تركّز على الطلبات والإكمال والإعجابات والمتابعات والعروض و«حملات المناسبات الخاصة والمواسم»:
 
 - تعزيز المنتجات الأكثر طلبًا (`top_products`).
 - تحسين المنتجات قليلة الطلب (`low_demand_products`).
 - ارتفاع نسبة الطلبات المرفوضة (`rejected_orders / total_orders >= 20%` مع تخطي الحساب عند `total_orders == 0`)، ومراجعة الطلبات المرفوضة عندما `0 < rejected_orders` ونسبتها دون `20%`.
 - عدم وجود منتجات نشطة (`active_products == 0`).
 - الاستفادة من العروض عند وجود منتجات نشطة مع `active_offers == 0`.
-- المشاركة في الحملات عند `participating_campaigns == 0`.
+- المشاركة في **حملات المناسبات الخاصة والمواسم** عند `participating_campaigns == 0`.
 - تحويل المنتجات الأعلى إعجابًا بدون عروض أو طلبات (`top_liked_products`, `total_likes`).
 - تنويع التصنيفات عند التركز في تصنيف واحد (`products_by_category`).
-- مقارنة متوسط سعر المتجر بمتوسط التصنيف مع فصل `SAR` (`category_avg_price_sar`, `store_avg_price_sar`) عن `YER` (`category_avg_price_yer`, `store_avg_price_yer`).
 - استثمار قاعدة المتابعين (`followers_count`).
 - توصية افتراضية عند عدم وجود حالة تستدعي تنبيهًا.
 
 ## تحليلات الإدارة الشاملة (`POST /api/v1/analytics/platform-insights`)
 
-يستقبل المسار مؤشرات المنصة الحقيقية من Backend (`total_stores`, `approved_stores`, `pending_stores`, `total_products`, `active_offers`, `total_likes`, `total_follows`, `coordinator_sessions_count`, `top_governorates`, `top_categories`) ويعيد ملخصًا تشخيصيًا وتوصيات مرتبة بالأولوية، مع إمكانية صياغتها عبر Gemini عند ضبط `GOOGLE_API_KEY` و`SUMMARY_MODEL_NAME` والتحقق الصارم من عدم اختلاق أي أرقام (`source: "gemini" | "fallback"`).
-
-تفصل الخدمة قيم `total_order_value_sar` و`total_order_value_yer` تمامًا في الملخص والاستجابة دون جمعهما أو تحويلهما، ولا تنشئ أرقامًا أو منتجات أو مبيعات غير موجودة في الطلب.
+يستقبل المسار مؤشرات المنصة الحقيقية من Backend (`total_stores`, `approved_stores`, `pending_stores`, `total_products`, `active_offers`, `total_likes`, `total_follows`, `coordinator_sessions_count`, `top_governorates`, `top_categories`) ويعيد ملخصًا موجزًا وتوصيات إشعارية مرتبة بالأولوية، مع إمكانية صياغتها عبر Gemini عند ضبط `GOOGLE_API_KEY` و`SUMMARY_MODEL_NAME` والتحقق الصارم من عدم اختلاق أي أرقام (`source: "gemini" | "fallback"`).
 
 ## الاختبارات
 
 ```powershell
-docker compose -f docker-compose.dev.yml run --rm --no-deps --entrypoint python analytics -m pytest -q
+docker compose -f docker-compose.dev.yml exec -T analytics pytest -v
 ```
 
-تغطي الاختبارات (`30 passed`) الصحة، الحماية الداخلية، البيانات غير الصالحة والمتعارضة، قواعد التوصيات ونسبة الرفض، صفر الطلبات، فصل قيم العملات السعودية واليمنية، التشخيص المتقدم (`top_liked_products`, `products_by_category`, `followers_count`, متوسط أسعار التصنيف)، مسار الإدارة الشاملة `platform-insights`، والتحقق من الصياغة عبر Gemini دون اختلاق الأرقام.
+تغطي الاختبارات (`33 passed`) الصحة، الحماية الداخلية، البيانات غير الصالحة والمتعارضة، بطاقات الإشعارات القصيرة مع `icon_key` و`action_label`، مسمى «حملات المناسبات الخاصة والمواسم»، تخطي القسمة على صفر واختيارية المبيعات، مسار الإدارة الشاملة `platform-insights`، والتحقق من الصياغة عبر Gemini دون اختلاق الأرقام.
 
 ## الإعدادات والأمان
 
